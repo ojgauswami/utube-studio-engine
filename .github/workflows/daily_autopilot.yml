@@ -1,0 +1,55 @@
+name: Dual-Channel Daily YouTube Autopilot
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Channel to run"
+        required: true
+        default: "01_TECH_AI_CHANNEL"
+        type: choice
+        options:
+          - "01_TECH_AI_CHANNEL"
+          - "02_PSYCH_MINDSET_CHANNEL"
+      test_mode:
+        description: "Fast 45-second test render?"
+        type: boolean
+        default: true
+
+jobs:
+  produce-and-schedule:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install cloud rendering dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -r requirements.txt
+          playwright install chromium --with-deps
+      - name: Run autonomous studio pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_ROOT_FOLDER_ID }}
+          YT_TOKEN_TECH_AI: ${{ secrets.YT_TOKEN_TECH_AI }}
+          YT_TOKEN_PSYCH_MINDSET: ${{ secrets.YT_TOKEN_PSYCH_MINDSET }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TEST_FLAG=""
+            if [ "${{ github.event.inputs.test_mode }}" = "true" ]; then
+              TEST_FLAG="--test-mode"
+            fi
+            python engine.py --channel "${{ github.event.inputs.channel }}" $TEST_FLAG
+          elif [ "${{ github.event.schedule }}" = "30 2 * * *" ]; then
+            python engine.py --channel "01_TECH_AI_CHANNEL"
+          else
+            python engine.py --channel "02_PSYCH_MINDSET_CHANNEL"
+          fi
