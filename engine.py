@@ -555,7 +555,7 @@ def select_episode_style(channel_name, history):
     styles = styles_catalog[channel_name]
     same_channel = [
         item for item in history
-        if item.get("channel") == channel_name and item.get("outcome") == "success"
+        if item.get("channel") == channel_name and item.get("style_id")
     ]
     previous = same_channel[-1] if same_channel else {}
     candidates = [
@@ -573,27 +573,22 @@ def select_episode_style(channel_name, history):
 
 def build_improvement_notes(style, history, channel_name):
     channel_history = [item for item in history if item.get("channel") == channel_name]
-    previous = next(
-        (
-            item for item in reversed(channel_history)
-            if item.get("outcome") == "success"
-        ),
-        {},
-    )
+    previous = next((item for item in reversed(channel_history) if item.get("style_id")), {})
     prior_style = previous.get("style_id", "no prior episode")
     note = (
         f"Rotated from {prior_style} to {style['style_id']}; "
         f"changed hook to {style['hook_formula']} and pacing to {style['pacing_id']}."
     )
-    weak_scores = [
-        item for item in channel_history[-10:]
-        if item.get("qa_score") is not None and item.get("qa_score", 100) < 90
-    ]
-    failures = [item for item in channel_history[-10:] if item.get("failure_reason")]
-    if weak_scores:
-        note += " Tightened narration/scene pacing after recent QA warnings."
-    if failures:
-        note += " Avoided repeating recent failed topics and applied prior failure feedback."
+    previous_failure = next(
+        (item for item in reversed(channel_history) if item.get("failure_reason")),
+        None,
+    )
+    if previous_failure:
+        failed_stage = previous_failure.get("stage") or "unknown stage"
+        note += (
+            f" The prior attempt failed at {failed_stage}; its title is excluded "
+            "from topic generation."
+        )
     return note
 
 
@@ -603,7 +598,7 @@ def history_prompt_context(history, channel_name, limit=10):
             key: item.get(key)
             for key in (
                 "title", "style_id", "hook_formula", "pacing_id", "bgm_file",
-                "qa_score", "failure_reason", "improvement_notes",
+                "qa_score", "stage", "failure_reason", "improvement_notes",
             )
             if item.get(key) not in (None, "")
         }
@@ -1223,6 +1218,7 @@ def run_quality_gates(
 
 def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     spec = CHANNEL_SPECS[args.channel]
+    run_record["stage"] = "drive_setup"
     ch_folder_id = find_or_create_folder(drive, args.channel, root_folder_id)
     assert_folder_within_root(drive, ch_folder_id, root_folder_id)
     brand_id = find_or_create_folder(drive, "brand_identity", ch_folder_id)
@@ -1231,10 +1227,12 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     assert_folder_within_root(drive, brand_id, root_folder_id)
     assert_folder_within_root(drive, audio_id, root_folder_id)
     assert_folder_within_root(drive, episodes_root_id, root_folder_id)
+    run_record["stage"] = "brand_assets"
     ensure_brand_banner(
         drive, brand_id, spec["label"], spec["niche"], spec["theme"], work_dir, output_dir
     )
 
+    run_record["stage"] = "history_and_style"
     ledger, ledger_file_id = download_json_from_drive(
         drive, "history_ledger.json", brand_id, {"published_topics": [], "layout_index": 0}
     )
@@ -1273,6 +1271,7 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     layout = spec["layouts"][ledger["layout_index"] % len(spec["layouts"])]
     ledger["layout_index"] += 1
 
+    run_record["stage"] = "gemini_generation"
     ai = genai.Client(api_key=required_env("GEMINI_API_KEY"))
     chapter_count = style["chapter_count"]
     word_target = (
@@ -1335,6 +1334,12 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     for chapter in data["chapters"]:
         chapter["narration"] = clean_ai_cliches(chapter["narration"])
 
+    script_local = os.path.join(work_dir, "01_script_humanized.json")
+    with open(script_local, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=2)
+    save_output_file(script_local, output_dir, "metadata.json")
+
+    run_record["stage"] = "tts"
     chapters_timed = []
     part_files = []
     cursor = 0.0
@@ -1357,6 +1362,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         cursor += duration
         part_files.append(part_mp3)
 
+    run_record["stage"] = "audio_concat"
     concat_list = os.path.join(work_dir, "concat.txt")
     with open(concat_list, "w") as file:
         for part in part_files:
@@ -1366,12 +1372,14 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c:a", "pcm_s16le", voice_wav
     ], check=True)
     audio_duration = media_duration(voice_wav)
+    run_record["stage"] = "whisper_alignment"
     whisper_words = transcribe_word_timestamps(voice_wav)
     whisper_local = os.path.join(work_dir, "03_whisper_timestamps.json")
     with open(whisper_local, "w") as file:
         json.dump({"words": whisper_words}, file, indent=2)
     chapters_timed = align_chapter_timings(chapters_timed, whisper_words)
 
+    run_record["stage"] = "bgm_selection"
     bgm_files = execute_with_retry(drive.files().list(
         q=f"'{audio_id}' in parents and trashed=false",
         fields="files(id,name,mimeType)",
@@ -1395,6 +1403,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         )
         run_record["bgm_file"] = "ambient_synth" if bgm_local else "silence"
 
+    run_record["stage"] = "visual_scene_preparation"
     html_path = os.path.join(work_dir, "04_motion_scene.html")
     chapter_layouts = build_chapter_layout_plan(chapters_timed, style)
     broll_path = fetch_stock_clip(data["title"], work_dir)
@@ -1411,12 +1420,15 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     date_prefix = now_ist.strftime("%Y-%m-%d_%H-%M")
     safe_slug = re.sub(r"[^a-z0-9-]+", "-", data["slug"].lower()).strip("-")[:38]
     ep_folder_name = f"{date_prefix}_{safe_slug}"
+    run_record["stage"] = "episode_folder"
     ep_drive_id = find_or_create_folder(drive, ep_folder_name, episodes_root_id)
     assert_folder_within_root(drive, ep_drive_id, root_folder_id)
     folder_lock_verified = True
     final_mp4 = os.path.join(work_dir, f"05_FINAL_1080P_{now_ist.strftime('%Y-%m-%d')}.mp4")
+    run_record["stage"] = "video_render"
     render_1080p_video(html_path, voice_wav, bgm_local, final_mp4, cursor, broll_path)
     thumbnail_local = os.path.join(work_dir, "thumbnail.jpg")
+    run_record["stage"] = "thumbnail_render"
     create_custom_thumbnail(
         data, spec["theme"], spec["label"], thumbnail_local,
         style["thumbnail_layout"],
@@ -1430,6 +1442,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         sched_dt += timedelta(days=1)
     publish_iso = sched_dt.astimezone(pytz.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     data["description"] = build_seo_description(data, chapters_timed)
+    run_record["stage"] = "quality_gates"
     validate_youtube_metadata(data, spec["category_id"], publish_iso)
     final_duration = run_quality_gates(
         data, chapters_timed, html_path, voice_wav, final_mp4, args.test_mode,
@@ -1438,8 +1451,6 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     run_record["qa_score"] = 100
     run_record["duration"] = round(final_duration, 2)
     run_record["layout_sequence"] = chapter_layouts
-
-    script_local = os.path.join(work_dir, "01_script_humanized.json")
     sync_local = os.path.join(work_dir, "03_whisper_timestamps.json")
     with open(script_local, "w") as file:
         json.dump(data, file, indent=2)
@@ -1448,6 +1459,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     save_output_file(thumbnail_local, output_dir)
     save_output_file(script_local, output_dir, "metadata.json")
 
+    run_record["stage"] = "drive_episode_archive"
     upload_or_update_file(drive, script_local, "01_script_humanized.json", ep_drive_id, "application/json")
     upload_or_update_file(drive, voice_wav, "02_voice_master.wav", ep_drive_id, "audio/wav")
     upload_or_update_file(drive, sync_local, "03_whisper_timestamps.json", ep_drive_id, "application/json")
@@ -1455,11 +1467,13 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     upload_or_update_file(drive, final_mp4, os.path.basename(final_mp4), ep_drive_id, "video/mp4")
     upload_or_update_file(drive, thumbnail_local, "thumbnail.jpg", ep_drive_id, "image/jpeg")
 
+    run_record["stage"] = "youtube_upload_and_schedule"
     yt_video_id = schedule_youtube_upload(
         spec["yt_secret_env"], spec["youtube_handle"], final_mp4,
         thumbnail_local, data, spec["category_id"], publish_iso,
     )
     run_record["video_id"] = yt_video_id
+    run_record["stage"] = "post_upload_audit"
     trace_local = os.path.join(work_dir, "06_execution_trace.log")
     with open(trace_local, "w") as file:
         file.write(
@@ -1512,6 +1526,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         f"SUCCESS: {ep_folder_name} archived to Drive "
         f"& scheduled on YouTube (ID: {yt_video_id})"
     )
+    run_record["stage"] = "complete"
 
 
 def _safe_failure_message(error):
@@ -1613,6 +1628,7 @@ def main():
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
         "channel": args.channel,
         "outcome": "failure",
+        "stage": "preflight",
         "style_id": "",
         "hook_formula": "",
         "pacing_id": "",

@@ -28,24 +28,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Locate previous run history
         id: previous-history
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          PREVIOUS_RUN_ID="$(gh run list --workflow daily_autopilot.yml --branch main --limit 10 --json databaseId --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})][0].databaseId // empty")"
-          echo "run_id=$PREVIOUS_RUN_ID" >> "$GITHUB_OUTPUT"
+          for candidate in $(gh run list --workflow daily_autopilot.yml --branch main --limit 20 --json databaseId --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})][].databaseId"); do
+            if ! has_history="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts" --jq '.artifacts | any(.name == "youtube-production-history" and .expired == false)' 2>/dev/null)"; then
+              echo "History lookup warning: could not inspect run ${candidate}; trying an older run."
+              continue
+            fi
+            if [ "$has_history" = "true" ]; then
+              echo "run_id=$candidate" >> "$GITHUB_OUTPUT"
+              echo "Previous history found in run ${candidate}."
+              exit 0
+            fi
+          done
+          echo "No previous run-history artifact found; starting with empty history."
       - name: Restore previous run history
         if: steps.previous-history.outputs.run_id != ''
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: youtube-production-history
           run-id: ${{ steps.previous-history.outputs.run_id }}
           github-token: ${{ github.token }}
           path: ./
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Install cloud rendering dependencies
@@ -75,7 +85,7 @@ jobs:
           fi
       - name: Upload local production outputs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: youtube-production-output-${{ github.run_id }}
           path: ./output/
@@ -83,7 +93,7 @@ jobs:
           retention-days: 14
       - name: Persist run history for future episodes
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: youtube-production-history
           path: ./run_history.json

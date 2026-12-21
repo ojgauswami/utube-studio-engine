@@ -213,6 +213,28 @@ class EnginePreflightTests(unittest.TestCase):
         self.assertNotEqual(style["pacing_id"], previous["pacing_id"])
         self.assertIn(style, engine.styles_catalog["01_TECH_AI_CHANNEL"])
 
+    def test_style_rotation_avoids_the_last_failed_attempt_and_notes_its_stage(self):
+        previous = {
+            "channel": "01_TECH_AI_CHANNEL",
+            "outcome": "failure",
+            "stage": "tts",
+            "style_id": "deep_dive_breakdown",
+            "hook_formula": "hidden-system-reveal",
+            "pacing_id": "layered-investigation",
+            "failure_reason": "speech synthesis failed",
+            "title": "The last attempted topic",
+        }
+
+        style = engine.select_episode_style("01_TECH_AI_CHANNEL", [previous])
+        notes = engine.build_improvement_notes(style, [previous], "01_TECH_AI_CHANNEL")
+
+        self.assertNotEqual(style["style_id"], previous["style_id"])
+        self.assertNotEqual(style["hook_formula"], previous["hook_formula"])
+        self.assertNotEqual(style["pacing_id"], previous["pacing_id"])
+        self.assertIn("failed at tts", notes)
+        self.assertIn("title is excluded", notes)
+        self.assertNotIn("Tightened narration", notes)
+
     def test_script_validation_enforces_style_chapter_count(self):
         data = {
             "title": "Small Models Surprise Experts",

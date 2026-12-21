@@ -68,10 +68,18 @@ hooks, pacing, voice/rate/pitch, thumbnail design, and mood. The edit mixes
 chapter-specific visual layouts with roughly 4.5-second motion cuts; optional
 Pexels/Pixabay keys enable stock-footage backgrounds. Run history is restored
 from the previous Actions artifact and informs topic, style, quality, and music
-selection on the next run.
+selection on the next run. Failed attempts are included in style rotation and
+record their failing stage; generated script metadata is preserved before TTS
+so early failures remain diagnosable.
 
-Manual runs default to a 45-second test render. Select a channel and run
-`Dual-Channel Daily YouTube Autopilot` from the Actions tab.
+Manual runs default to a short test render. **Test mode is not a dry run**: it
+still uploads the rendered video and sets its configured future publish time.
+Only start a test when you intend to create that scheduled YouTube upload.
+
+The current improvement loop learns from run history and quality-gate outcomes;
+it does not yet collect YouTube audience analytics. Comparing styles using
+views, watch time, or retention requires YouTube Analytics API authorization
+for both channels.
 
 ## Google Drive sandbox
 
