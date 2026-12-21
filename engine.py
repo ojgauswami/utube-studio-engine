@@ -143,6 +143,10 @@ EXPECTED_CHANNEL_IDS = {
 }
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+REQUIRED_YOUTUBE_SCOPES = {
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.force-ssl",
+}
 
 
 class PreflightError(RuntimeError):
@@ -296,6 +300,13 @@ def validate_youtube_oauth(channel_name):
     if token.get("channel_handle", "").lower() != spec["youtube_handle"].lower():
         raise RuntimeError(
             f"{spec['yt_secret_env']} is not labeled for {spec['youtube_handle']}."
+        )
+    granted_scopes = set(token.get("scopes") or [])
+    missing_scopes = REQUIRED_YOUTUBE_SCOPES - granted_scopes
+    if missing_scopes:
+        raise RuntimeError(
+            f"{spec['yt_secret_env']} is missing YouTube OAuth scope(s): "
+            f"{', '.join(sorted(missing_scopes))}. Reauthorize with auth_channels.py."
         )
     credentials = oauth_credentials.Credentials.from_authorized_user_info(
         token, scopes=token.get("scopes"),
@@ -970,7 +981,7 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
 
 def schedule_youtube_upload(
     token_env_name, expected_handle, video_path, thumbnail_path,
-    data, category_id, publish_iso,
+    data, category_id, publish_iso, run_record=None,
 ):
     raw_token = os.environ.get(token_env_name, "").strip()
     if not raw_token:
@@ -1012,7 +1023,6 @@ def schedule_youtube_upload(
         },
         "status": {
             "privacyStatus": YOUTUBE_PRIVACY_STATUS,
-            "publishAt": publish_iso,
             "selfDeclaredMadeForKids": False,
             "containsSyntheticMedia": True,
         },
@@ -1020,6 +1030,9 @@ def schedule_youtube_upload(
     media = MediaFileUpload(video_path, mimetype="video/mp4", resumable=True)
     request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
     video_id = execute_with_retry(request, "Upload YouTube video")["id"]
+    if run_record is not None:
+        run_record["video_id"] = video_id
+        run_record["stage"] = "youtube_thumbnail_upload"
     try:
         thumbnail_media = MediaFileUpload(thumbnail_path, mimetype="image/jpeg")
         execute_with_retry(
@@ -1032,11 +1045,26 @@ def schedule_youtube_upload(
         except Exception as cleanup_error:
             raise RuntimeError(
                 f"Thumbnail upload failed for video {video_id}; cleanup also failed: "
-                f"{cleanup_error}"
+                f"{cleanup_error}. The video was created private and unscheduled."
             ) from thumbnail_error
         raise RuntimeError(
-            f"Thumbnail upload failed; newly uploaded scheduled video {video_id} was deleted."
+            f"Thumbnail upload failed; private unscheduled video {video_id} was deleted."
         ) from thumbnail_error
+    if run_record is not None:
+        run_record["stage"] = "youtube_schedule"
+    execute_with_retry(
+        yt.videos().update(
+            part="status",
+            body={
+                "id": video_id,
+                "status": {
+                    "privacyStatus": YOUTUBE_PRIVACY_STATUS,
+                    "publishAt": publish_iso,
+                },
+            },
+        ),
+        "Schedule YouTube video after thumbnail confirmation",
+    )
     return video_id
 
 
@@ -1441,6 +1469,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     if sched_dt <= schedule_now_ist + timedelta(minutes=30):
         sched_dt += timedelta(days=1)
     publish_iso = sched_dt.astimezone(pytz.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    run_record["publish_at_utc"] = publish_iso
     data["description"] = build_seo_description(data, chapters_timed)
     run_record["stage"] = "quality_gates"
     validate_youtube_metadata(data, spec["category_id"], publish_iso)
@@ -1470,7 +1499,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     run_record["stage"] = "youtube_upload_and_schedule"
     yt_video_id = schedule_youtube_upload(
         spec["yt_secret_env"], spec["youtube_handle"], final_mp4,
-        thumbnail_local, data, spec["category_id"], publish_iso,
+        thumbnail_local, data, spec["category_id"], publish_iso, run_record,
     )
     run_record["video_id"] = yt_video_id
     run_record["stage"] = "post_upload_audit"

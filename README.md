@@ -11,6 +11,11 @@ The OAuth helper authorizes both channels in the browser, verifies the returned
 channel handles, saves refresh tokens to a mode-`0600` local `.env`, and (when
 the GitHub CLI is authenticated in this repository) syncs the tokens directly
 to its Actions secrets. No tokens need to be copied or pasted.
+The helper requests the YouTube upload and safe-cleanup scopes. Reauthorize
+both channels after a scope change. Each channel must also have custom
+thumbnails enabled in YouTube's account feature eligibility before API
+thumbnail uploads can succeed. Videos remain private and unscheduled until the
+custom thumbnail is confirmed; only then does the pipeline set `publishAt`.
 
 1. Enable the YouTube Data API v3 in the Google Cloud project for your OAuth
    credentials and create/download an OAuth **Desktop app** client JSON.

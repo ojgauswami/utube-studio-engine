@@ -73,7 +73,7 @@ class EnginePreflightTests(unittest.TestCase):
             "refresh_token": "placeholder",
             "channel_handle": "@lonelead",
             "channel_id": channel_id,
-            "scopes": ["https://www.googleapis.com/auth/youtube.upload"],
+            "scopes": sorted(engine.REQUIRED_YOUTUBE_SCOPES),
         }
         credentials = mock.Mock()
         request = mock.Mock()
@@ -89,6 +89,21 @@ class EnginePreflightTests(unittest.TestCase):
             self.assertTrue(engine.validate_youtube_oauth(channel))
 
         credentials.refresh.assert_called_once()
+
+    def test_oauth_preflight_requires_scope_for_safe_video_cleanup(self):
+        token = {
+            "refresh_token": "placeholder",
+            "channel_handle": "@lonelead",
+            "channel_id": engine.EXPECTED_CHANNEL_IDS["01_TECH_AI_CHANNEL"],
+            "scopes": ["https://www.googleapis.com/auth/youtube.upload"],
+        }
+        with (
+            mock.patch.dict(os.environ, {"YT_TOKEN_TECH_AI": json.dumps(token)}, clear=True),
+            mock.patch.object(engine, "build") as build,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "youtube.force-ssl"):
+                engine.validate_youtube_oauth("01_TECH_AI_CHANNEL")
+        build.assert_not_called()
 
     def test_retry_uses_backoff_for_transient_failures(self):
         response = mock.Mock()
@@ -386,7 +401,7 @@ class EngineOutputTests(unittest.TestCase):
         token = {
             "channel_handle": "@lonelead",
             "channel_id": engine.EXPECTED_CHANNEL_IDS["01_TECH_AI_CHANNEL"],
-            "scopes": ["https://www.googleapis.com/auth/youtube.upload"],
+            "scopes": sorted(engine.REQUIRED_YOUTUBE_SCOPES),
         }
         channel_request = mock.Mock()
         channel_request.execute.return_value = {"items": [{"id": token["channel_id"]}]}
@@ -402,6 +417,7 @@ class EngineOutputTests(unittest.TestCase):
         youtube.videos.return_value.delete.return_value = delete_request
         future = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         data = {"title": "Why This System Works", "description": "Description", "tags": ["systems"]}
+        run_record = {}
 
         with (
             mock.patch.dict(os.environ, {"YT_TOKEN_TECH_AI": json.dumps(token)}, clear=True),
@@ -409,19 +425,59 @@ class EngineOutputTests(unittest.TestCase):
             mock.patch.object(engine, "build", return_value=youtube),
             mock.patch.object(engine, "MediaFileUpload", return_value=object()),
         ):
-            with self.assertRaisesRegex(RuntimeError, "newly uploaded scheduled video.*deleted"):
+            with self.assertRaisesRegex(RuntimeError, "private unscheduled video.*deleted"):
                 engine.schedule_youtube_upload(
                     "YT_TOKEN_TECH_AI", "@lonelead", "video.mp4", "thumbnail.jpg",
-                    data, "28", future,
+                    data, "28", future, run_record,
                 )
 
         youtube.videos.return_value.delete.assert_called_once_with(id="new-video-id")
         delete_request.execute.assert_called_once()
+        self.assertEqual(run_record["video_id"], "new-video-id")
+        self.assertEqual(run_record["stage"], "youtube_thumbnail_upload")
         body = youtube.videos.return_value.insert.call_args.kwargs["body"]
         self.assertEqual(body["snippet"]["categoryId"], "28")
         self.assertEqual(body["snippet"]["defaultLanguage"], "en")
         self.assertEqual(body["status"]["privacyStatus"], "private")
-        self.assertEqual(body["status"]["publishAt"], future)
+        self.assertNotIn("publishAt", body["status"])
+        youtube.videos.return_value.update.assert_not_called()
+
+    def test_video_is_scheduled_only_after_custom_thumbnail_succeeds(self):
+        token = {
+            "channel_handle": "@lonelead",
+            "channel_id": engine.EXPECTED_CHANNEL_IDS["01_TECH_AI_CHANNEL"],
+            "scopes": sorted(engine.REQUIRED_YOUTUBE_SCOPES),
+        }
+        channel_request = mock.Mock()
+        channel_request.execute.return_value = {"items": [{"id": token["channel_id"]}]}
+        insert_request = mock.Mock()
+        insert_request.execute.return_value = {"id": "new-video-id"}
+        thumbnail_request = mock.Mock()
+        update_request = mock.Mock()
+        youtube = mock.Mock()
+        youtube.channels.return_value.list.return_value = channel_request
+        youtube.videos.return_value.insert.return_value = insert_request
+        youtube.thumbnails.return_value.set.return_value = thumbnail_request
+        youtube.videos.return_value.update.return_value = update_request
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = {"title": "Why This System Works", "description": "Description", "tags": ["systems"]}
+
+        with (
+            mock.patch.dict(os.environ, {"YT_TOKEN_TECH_AI": json.dumps(token)}, clear=True),
+            mock.patch.object(engine.oauth_credentials.Credentials, "from_authorized_user_info", return_value=object()),
+            mock.patch.object(engine, "build", return_value=youtube),
+            mock.patch.object(engine, "MediaFileUpload", return_value=object()),
+        ):
+            result = engine.schedule_youtube_upload(
+                "YT_TOKEN_TECH_AI", "@lonelead", "video.mp4", "thumbnail.jpg",
+                data, "28", future,
+            )
+
+        self.assertEqual(result, "new-video-id")
+        update_request.execute.assert_called_once()
+        update_body = youtube.videos.return_value.update.call_args.kwargs["body"]
+        self.assertEqual(update_body["id"], "new-video-id")
+        self.assertEqual(update_body["status"]["publishAt"], future)
 
 
 if __name__ == "__main__":
