@@ -386,6 +386,30 @@ class EnginePreflightTests(unittest.TestCase):
         )
         self.assertEqual(chosen["name"], "tech_drive.mp3")
 
+    def test_audio_mix_is_voice_first_and_uses_restrained_ducked_music(self):
+        music_graph = engine.audio_filter_graph(True)
+        voice_only_graph = engine.audio_filter_graph(False)
+
+        self.assertIn("[music][voice_sidechain]sidechaincompress", music_graph)
+        self.assertIn("[2:a]volume=0.035[music]", music_graph)
+        self.assertIn("loudnorm=I=-16.0:LRA=7:TP=-1.5", music_graph)
+        self.assertIn("alimiter=limit=0.84:level=false", music_graph)
+        self.assertIn("highpass=f=70", voice_only_graph)
+        self.assertNotIn("sidechaincompress", voice_only_graph)
+
+    def test_audio_quality_measurement_reads_ffmpeg_loudnorm_report(self):
+        result = SimpleNamespace(
+            stderr=(
+                'video decode log\n{\n  "input_i" : "-16.20",\n'
+                '  "input_tp" : "-1.60"\n}\n'
+            )
+        )
+        with mock.patch.object(engine.subprocess, "run", return_value=result) as run:
+            measured = engine.measure_audio_quality("episode.mp4")
+
+        self.assertEqual(measured, {"integrated_lufs": -16.2, "true_peak_dbtp": -1.6})
+        self.assertIn("loudnorm=I=-16.0:LRA=7:TP=-1.5:print_format=json", run.call_args.args[0])
+
     def test_visual_layout_plan_mixes_scenes(self):
         chapters = [{} for _ in range(5)]
         style = engine.styles_catalog["01_TECH_AI_CHANNEL"][0]
@@ -611,6 +635,7 @@ class EngineOutputTests(unittest.TestCase):
                         {
                             "codec_type": "audio", "codec_name": "aac",
                             "sample_rate": sample_rate, "channels": 2,
+                            "bit_rate": "384000",
                         },
                     ],
                 }
@@ -635,6 +660,10 @@ class EngineOutputTests(unittest.TestCase):
                         side_effect=[video_probe, thumbnail_probe],
                     ),
                     mock.patch.object(
+                        engine, "measure_audio_quality",
+                        return_value={"integrated_lufs": -16.2, "true_peak_dbtp": -1.6},
+                    ),
+                    mock.patch.object(
                         engine.subprocess, "run",
                         return_value=SimpleNamespace(returncode=0, stderr=""),
                     ),
@@ -647,13 +676,75 @@ class EngineOutputTests(unittest.TestCase):
                                 thumbnail, future,
                             )
                     else:
+                        run_record = {}
                         self.assertEqual(
                             engine.run_quality_gates(
                                 data, [{"start": 0.0, "end": 30.0}], "scene.html",
                                 "voice.wav", "video.mp4", True, True, 30.0,
-                                thumbnail, future,
+                                thumbnail, future, run_record,
                             ),
                             30.0,
+                        )
+                        self.assertEqual(run_record["integrated_lufs"], -16.2)
+                        self.assertEqual(run_record["true_peak_dbtp"], -1.6)
+
+    def test_quality_gate_rejects_audio_outside_loudness_or_true_peak_target(self):
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for audio_measurements in (
+            {"integrated_lufs": -21.0, "true_peak_dbtp": -1.6},
+            {"integrated_lufs": -16.0, "true_peak_dbtp": -0.5},
+        ):
+            with self.subTest(audio_measurements=audio_measurements), tempfile.TemporaryDirectory() as directory:
+                thumbnail = os.path.join(directory, "thumbnail.jpg")
+                with open(thumbnail, "wb") as file:
+                    file.write(b"thumbnail")
+                video_probe = {
+                    "streams": [
+                        {
+                            "codec_type": "video", "codec_name": "h264",
+                            "width": 1920, "height": 1080,
+                            "avg_frame_rate": "24/1",
+                        },
+                        {
+                            "codec_type": "audio", "codec_name": "aac",
+                            "sample_rate": "48000", "channels": 2,
+                            "bit_rate": "384000",
+                        },
+                    ],
+                }
+                thumbnail_probe = {"streams": [{
+                    "codec_type": "video", "codec_name": "mjpeg",
+                    "width": 1280, "height": 720,
+                }]}
+                data = {
+                    "title": "A Better Systems Explanation",
+                    "description": "A researched description.",
+                    "tags": ["systems"],
+                    "sources": [
+                        {"title": "Source one", "url": "https://example.com/one"},
+                        {"title": "Source two", "url": "https://example.com/two"},
+                    ],
+                    "chapters": [{"narration": "A clear explanation."}],
+                }
+                with (
+                    mock.patch.object(engine, "media_duration", return_value=30.0),
+                    mock.patch.object(
+                        engine, "ffprobe_json",
+                        side_effect=[video_probe, thumbnail_probe],
+                    ),
+                    mock.patch.object(
+                        engine, "measure_audio_quality", return_value=audio_measurements,
+                    ),
+                    mock.patch.object(
+                        engine.subprocess, "run",
+                        return_value=SimpleNamespace(returncode=0, stderr=""),
+                    ),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "audio_mastering"):
+                        engine.run_quality_gates(
+                            data, [{"start": 0.0, "end": 30.0}], "scene.html",
+                            "voice.wav", "video.mp4", True, True, 30.0,
+                            thumbnail, future,
                         )
 
     def test_video_is_scheduled_only_after_custom_thumbnail_succeeds(self):

@@ -144,6 +144,9 @@ EXPECTED_CHANNEL_IDS = {
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 RENDER_FPS = 24
+AUDIO_TARGET_LUFS = -16.0
+AUDIO_TARGET_TRUE_PEAK_DBTP = -1.5
+AUDIO_STEREO_BITRATE = "384k"
 REQUIRED_YOUTUBE_SCOPES = {
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.force-ssl",
@@ -1004,6 +1007,59 @@ def align_chapter_timings(chapters, words):
     return aligned
 
 
+def audio_filter_graph(has_bgm):
+    voice = (
+        f"highpass=f=70,loudnorm=I={AUDIO_TARGET_LUFS}:LRA=7:"
+        f"TP=-2.0"
+    )
+    if not has_bgm:
+        return (
+            f"[1:a]highpass=f=70,"
+            f"loudnorm=I={AUDIO_TARGET_LUFS}:LRA=7:"
+            f"TP={AUDIO_TARGET_TRUE_PEAK_DBTP},"
+            "alimiter=limit=0.84:level=false[aout]"
+        )
+    return (
+        f"[1:a]{voice},asplit=2[voice_sidechain][voice_mix];"
+        "[2:a]volume=0.035[music];"
+        "[music][voice_sidechain]sidechaincompress=threshold=0.03:ratio=8:"
+        "attack=20:release=300[ducked];"
+        "[voice_mix][ducked]amix=inputs=2:duration=first:weights='1 1':"
+        "dropout_transition=2[mixed];"
+        f"[mixed]loudnorm=I={AUDIO_TARGET_LUFS}:LRA=7:"
+        f"TP={AUDIO_TARGET_TRUE_PEAK_DBTP},"
+        "alimiter=limit=0.84:level=false[aout]"
+    )
+
+
+def measure_audio_quality(path):
+    result = subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-nostats", "-i", path,
+            "-map", "0:a:0",
+            "-af",
+            f"loudnorm=I={AUDIO_TARGET_LUFS}:LRA=7:"
+            f"TP={AUDIO_TARGET_TRUE_PEAK_DBTP}:print_format=json",
+            "-f", "null", "-",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    reports = re.findall(r"\{\s*\"input_i\".*?\}", result.stderr, re.DOTALL)
+    if not reports:
+        raise RuntimeError("Audio loudness analysis returned no measurement report.")
+    report = json.loads(reports[-1])
+    try:
+        return {
+            "integrated_lufs": float(report["input_i"]),
+            "true_peak_dbtp": float(report["input_tp"]),
+        }
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError("Audio loudness analysis returned invalid measurements.") from error
+
+
 def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration, broll_path=None):
     frames_dir = os.path.join(os.path.dirname(out_mp4), "render_frames")
     shutil.rmtree(frames_dir, ignore_errors=True)
@@ -1050,20 +1106,17 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
         command += [
             "-stream_loop", "-1", "-i", bgm_path,
             "-filter_complex",
-            "[2:a]volume=0.14[music];"
-            "[music][1:a]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=300[ducked];"
-            "[ducked][1:a]amix=inputs=2:duration=first:dropout_transition=2[mixed];"
-            "[mixed]loudnorm=I=-16:LRA=11:TP=-1.5[aout]",
+            audio_filter_graph(True),
             "-map", "0:v", "-map", "[aout]",
         ]
     else:
         command += [
-            "-map", "0:v", "-map", "1:a",
-            "-af", "loudnorm=I=-16:LRA=11:TP=-1.5",
+            "-filter_complex", audio_filter_graph(False),
+            "-map", "0:v", "-map", "[aout]",
         ]
     command += [
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(fps), "-preset", "veryfast", "-crf", "21",
-        "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000",
+        "-c:a", "aac", "-b:a", AUDIO_STEREO_BITRATE, "-ac", "2", "-ar", "48000",
     ]
     command += ["-shortest", out_mp4]
     subprocess.run(command, check=True)
@@ -1263,7 +1316,7 @@ def ffprobe_json(path):
 
 def run_quality_gates(
     data, chapters_timed, html_path, voice_path, final_mp4, test_mode,
-    folder_is_locked, audio_duration, thumbnail_path, publish_iso,
+    folder_is_locked, audio_duration, thumbnail_path, publish_iso, run_record=None,
 ):
     final_duration = media_duration(final_mp4)
     min_duration = 25 if test_mode else 450
@@ -1292,6 +1345,15 @@ def run_quality_gates(
         and int(audio_stream.get("sample_rate", 0)) == 48000
         and int(audio_stream.get("channels", 0)) == 2
     )
+    audio_measurements = measure_audio_quality(final_mp4)
+    loudness = audio_measurements["integrated_lufs"]
+    true_peak = audio_measurements["true_peak_dbtp"]
+    audio_mastering_valid = (
+        AUDIO_TARGET_LUFS - 1.5 <= loudness <= AUDIO_TARGET_LUFS + 1.5
+        and true_peak <= -1.0
+    )
+    if run_record is not None:
+        run_record.update(audio_measurements)
     decode_check = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", final_mp4, "-f", "null", "-"],
         stdout=subprocess.DEVNULL,
@@ -1335,6 +1397,7 @@ def run_quality_gates(
         ("duration", final_duration >= min_duration, f"{final_duration:.2f}s >= {min_duration}s"),
         ("audio_video_sync", av_sync_valid, f"delta <= 3.0s ({final_duration:.2f}s vs {audio_duration:.2f}s)"),
         ("video_integrity", no_corrupt_frames and dimensions_valid and frame_rate_valid and audio_codec_valid, "valid 1080p24 H.264 and 48 kHz stereo AAC; no decode errors"),
+        ("audio_mastering", audio_mastering_valid, f"{AUDIO_TARGET_LUFS - 1.5:.1f} to {AUDIO_TARGET_LUFS + 1.5:.1f} LUFS and <= -1.0 dBTP (measured {loudness:.2f} LUFS, {true_peak:.2f} dBTP)"),
         ("metadata", len(data["title"]) < 70 and bool(data["description"]) and bool(data["tags"]) and thumbnail_valid, "under-70-character title, description, tags, and designed thumbnail"),
         ("scheduled_upload", scheduled_private_upload, "publishAt is future-dated and privacyStatus is private"),
     ]
@@ -1582,6 +1645,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     final_duration = run_quality_gates(
         data, chapters_timed, html_path, voice_wav, final_mp4, args.test_mode,
         folder_lock_verified, audio_duration, thumbnail_local, publish_iso,
+        run_record,
     )
     run_record["qa_score"] = 100
     run_record["duration"] = round(final_duration, 2)

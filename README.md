@@ -73,12 +73,21 @@ neutral narrator voice per channel to preserve a consistent brand sound.
 Scripts require Google Search grounding with at least two distinct citations;
 the pipeline rejects unverified numeric claims and keeps the model from
 inventing specific incidents, IDs, dates, and metrics. It renders a single
-continuous narration track at a neutral rate and pitch, normalizes final audio,
-and uses clean voice-only audio when no curated Drive music is available.
+continuous narration track at a neutral rate and pitch. Audio mastering
+normalizes the voice before mixing, keeps background music low and sidechain
+ducked, then checks the rendered mix against project targets of -16 LUFS and
+-1.5 dBTP (with QA tolerance). Stereo AAC uses a 384 kb/s target, matching
+YouTube's documented stereo upload recommendation; measured average bitrate
+can be lower for simple material. These loudness targets are pipeline QA
+choices, not a YouTube-mandated loudness standard. It uses clean voice-only
+audio when no curated Drive music is available.
 Google Search grounding may incur usage-based Gemini API charges; check the
 Google AI Studio project’s billing and current pricing.
-Edge TTS is still synthetic; genuinely human narration requires a real recording
-or a separately authorized voice provider.
+Edge TTS is still synthetic; processing cannot make it genuinely human.
+Human narration requires a real recording or a separately authorized voice
+provider. Only add Drive music or effects for which the channel has documented
+usage rights; a file being present in Drive does not establish a license.
+Creative Commons assets may require attribution in the video description.
 Chapter visuals use the actual headings and takeaways rather than generic
 placeholder labels, with roughly 4.5-second motion cuts. Optional Pexels/Pixabay
 keys enable stock-footage backgrounds. Run history is restored from the
