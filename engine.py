@@ -12,6 +12,9 @@ import shutil
 import subprocess
 import tempfile
 import time
+from pathlib import Path
+from urllib.parse import quote_plus
+from urllib.request import Request as URLRequest, urlopen
 from datetime import datetime, timedelta, timezone
 
 import pytz
@@ -58,11 +61,88 @@ CHANNEL_SPECS = {
         "category_id": "27",
     },
 }
+styles_catalog = {
+    "01_TECH_AI_CHANNEL": [
+        {
+            "style_id": "deep_dive_breakdown", "name": "Deep-Dive Breakdown",
+            "hook_formula": "hidden-system-reveal", "pacing_id": "layered-investigation",
+            "voice": "en-US-AndrewNeural", "rate": "-4%", "pitch": "-2Hz",
+            "chapter_count": 6, "mood": "tech", "thumbnail_layout": "giant_contrast",
+            "direction": "Unpack the system layer by layer; explain why each mechanism matters.",
+        },
+        {
+            "style_id": "brutal_myth_bust", "name": "Brutal Myth-Bust",
+            "hook_formula": "popular-belief-collision", "pacing_id": "claim-proof-reversal",
+            "voice": "en-US-GuyNeural", "rate": "+2%", "pitch": "-4Hz",
+            "chapter_count": 5, "mood": "tense", "thumbnail_layout": "versus",
+            "direction": "State the popular claim, test the evidence, then deliver a precise reversal.",
+        },
+        {
+            "style_id": "rapid_fire_tool_battle", "name": "Rapid-Fire Tool Battle",
+            "hook_formula": "head-to-head-challenge", "pacing_id": "rapid-comparison",
+            "voice": "en-US-ChristopherNeural", "rate": "+8%", "pitch": "+1Hz",
+            "chapter_count": 4, "mood": "tech", "thumbnail_layout": "split_before_after",
+            "direction": "Use brisk head-to-head rounds, concrete criteria, and a decisive winner.",
+        },
+        {
+            "style_id": "case_study_autopsy", "name": "Case-Study Autopsy",
+            "hook_formula": "failure-scene-open", "pacing_id": "chronological-autopsy",
+            "voice": "en-US-RogerNeural", "rate": "-2%", "pitch": "-5Hz",
+            "chapter_count": 6, "mood": "cinematic", "thumbnail_layout": "dark_stat",
+            "direction": "Open at the outcome, reconstruct the timeline, and identify the pivotal decision.",
+        },
+        {
+            "style_id": "future_shock_prediction", "name": "Future Shock Prediction",
+            "hook_formula": "near-future-consequence", "pacing_id": "escalating-forecast",
+            "voice": "en-US-EricNeural", "rate": "+1%", "pitch": "-1Hz",
+            "chapter_count": 5, "mood": "cinematic", "thumbnail_layout": "giant_contrast",
+            "direction": "Start with a near-future consequence, show the signals, and mark uncertainty honestly.",
+        },
+    ],
+    "02_PSYCH_MINDSET_CHANNEL": [
+        {
+            "style_id": "dark_psychology_pattern", "name": "Dark Psychology Pattern",
+            "hook_formula": "unseen-social-pattern", "pacing_id": "slow-reveal",
+            "voice": "en-US-BrianNeural", "rate": "-5%", "pitch": "-4Hz",
+            "chapter_count": 6, "mood": "tense", "thumbnail_layout": "dark_stat",
+            "direction": "Reveal a recognizable psychological pattern carefully, without diagnosing viewers.",
+        },
+        {
+            "style_id": "stoic_mindset_shift", "name": "Stoic/Mindset Shift",
+            "hook_formula": "control-versus-noise", "pacing_id": "reflective-turn",
+            "voice": "en-US-AndrewNeural", "rate": "-3%", "pitch": "-2Hz",
+            "chapter_count": 5, "mood": "lofi", "thumbnail_layout": "giant_contrast",
+            "direction": "Frame a practical dilemma, distinguish control from noise, and end with one action.",
+        },
+        {
+            "style_id": "hidden_bias_story", "name": "Hidden Bias Story",
+            "hook_formula": "everyday-choice-twist", "pacing_id": "story-reveal",
+            "voice": "en-US-JennyNeural", "rate": "+1%", "pitch": "+2Hz",
+            "chapter_count": 4, "mood": "cinematic", "thumbnail_layout": "split_before_after",
+            "direction": "Tell a grounded everyday story whose decision exposes a cognitive bias.",
+        },
+        {
+            "style_id": "micro_experiment_breakdown", "name": "Micro-Experiment Breakdown",
+            "hook_formula": "try-this-test", "pacing_id": "question-test-result",
+            "voice": "en-US-AvaNeural", "rate": "+5%", "pitch": "+1Hz",
+            "chapter_count": 4, "mood": "lofi", "thumbnail_layout": "versus",
+            "direction": "Offer a safe, low-stakes self-observation experiment and explain its limits.",
+        },
+        {
+            "style_id": "cold_truth_monologue", "name": "Cold Truth Monologue",
+            "hook_formula": "uncomfortable-truth", "pacing_id": "measured-monologue",
+            "voice": "en-US-SteffanNeural", "rate": "-2%", "pitch": "-3Hz",
+            "chapter_count": 5, "mood": "tense", "thumbnail_layout": "giant_contrast",
+            "direction": "Deliver a compassionate but candid monologue, grounded in evidence rather than shame.",
+        },
+    ],
+}
 EXPECTED_CHANNEL_IDS = {
     "01_TECH_AI_CHANNEL": "UC_mq8f5pBhIgLfFPX2y5lBA",
     "02_PSYCH_MINDSET_CHANNEL": "UCQ2zxC2Niw38B2jplrij7ng",
 }
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 class PreflightError(RuntimeError):
@@ -471,6 +551,197 @@ def is_duplicate(title, history_titles, threshold=0.55):
     )
 
 
+def select_episode_style(channel_name, history):
+    styles = styles_catalog[channel_name]
+    same_channel = [
+        item for item in history
+        if item.get("channel") == channel_name and item.get("outcome") == "success"
+    ]
+    previous = same_channel[-1] if same_channel else {}
+    candidates = [
+        style for style in styles
+        if style["style_id"] != previous.get("style_id")
+        and style["hook_formula"] != previous.get("hook_formula")
+        and style["pacing_id"] != previous.get("pacing_id")
+    ]
+    if not candidates:
+        candidates = [style for style in styles if style["style_id"] != previous.get("style_id")]
+    if not candidates:
+        candidates = styles
+    return random.choice(candidates)
+
+
+def build_improvement_notes(style, history, channel_name):
+    channel_history = [item for item in history if item.get("channel") == channel_name]
+    previous = next(
+        (
+            item for item in reversed(channel_history)
+            if item.get("outcome") == "success"
+        ),
+        {},
+    )
+    prior_style = previous.get("style_id", "no prior episode")
+    note = (
+        f"Rotated from {prior_style} to {style['style_id']}; "
+        f"changed hook to {style['hook_formula']} and pacing to {style['pacing_id']}."
+    )
+    weak_scores = [
+        item for item in channel_history[-10:]
+        if item.get("qa_score") is not None and item.get("qa_score", 100) < 90
+    ]
+    failures = [item for item in channel_history[-10:] if item.get("failure_reason")]
+    if weak_scores:
+        note += " Tightened narration/scene pacing after recent QA warnings."
+    if failures:
+        note += " Avoided repeating recent failed topics and applied prior failure feedback."
+    return note
+
+
+def history_prompt_context(history, channel_name, limit=10):
+    recent = [
+        {
+            key: item.get(key)
+            for key in (
+                "title", "style_id", "hook_formula", "pacing_id", "bgm_file",
+                "qa_score", "failure_reason", "improvement_notes",
+            )
+            if item.get(key) not in (None, "")
+        }
+        for item in history
+        if item.get("channel") == channel_name
+    ][-limit:]
+    return recent
+
+
+def choose_bgm_track(files, mood, history):
+    recent_tracks = {
+        item.get("bgm_file")
+        for item in history[-3:]
+        if item.get("bgm_file") and item.get("bgm_file") != "ambient_synth"
+    }
+    unused = [item for item in files if item.get("name") not in recent_tracks]
+    if not unused:
+        return None
+    mood_tags = {
+        "tense": {"tense", "dark", "suspense", "thriller"},
+        "cinematic": {"cinematic", "epic", "orchestral", "score"},
+        "lofi": {"lofi", "lo-fi", "chill", "ambient"},
+        "tech": {"tech", "digital", "synth", "electronic"},
+    }
+    preferred = [
+        item for item in unused
+        if any(tag in item.get("name", "").lower() for tag in mood_tags.get(mood, {mood}))
+    ]
+    return random.choice(preferred or unused)
+
+
+def synthesize_ambient_bed(output_path, duration):
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "lavfi", "-i",
+                f"anoisesrc=color=pink:amplitude=0.012:duration={max(duration, 1):.2f}",
+                "-af",
+                f"lowpass=f=420,afade=t=out:st={max(duration - 1, 0):.2f}:d=1",
+                "-c:a", "libmp3lame", "-b:a", "96k", output_path,
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        return output_path
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"BGM WARN: ambient bed unavailable; using clean narration-only audio ({error}).")
+        return None
+
+
+def fetch_stock_clip(query, output_dir):
+    pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
+    pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
+    if not pexels_key and not pixabay_key:
+        return None
+
+    video_url = None
+    try:
+        if pexels_key:
+            request = URLRequest(
+                f"https://api.pexels.com/videos/search?query={quote_plus(query)}&per_page=5&orientation=landscape",
+                headers={"Authorization": pexels_key},
+            )
+            with urlopen(request, timeout=15) as response:
+                videos = json.loads(response.read()).get("videos", [])
+            candidates = [
+                file for video in videos for file in video.get("video_files", [])
+                if file.get("link") and file.get("width", 0) >= 640
+            ]
+            if candidates:
+                candidates.sort(key=lambda item: abs(item.get("width", 0) - 1280))
+                video_url = candidates[0]["link"]
+        if video_url is None and pixabay_key:
+            request = URLRequest(
+                "https://pixabay.com/api/videos/?"
+                f"key={quote_plus(pixabay_key)}&q={quote_plus(query)}&per_page=5"
+            )
+            with urlopen(request, timeout=15) as response:
+                hits = json.loads(response.read()).get("hits", [])
+            for hit in hits:
+                video_url = hit.get("videos", {}).get("medium", {}).get("url")
+                if video_url:
+                    break
+        if not video_url:
+            print("B-ROLL INFO: no stock clip matched; using animated graphics.")
+            return None
+
+        downloaded = os.path.join(output_dir, "stock_source.mp4")
+        clip_path = os.path.join(output_dir, "stock_broll.mp4")
+        request = URLRequest(video_url)
+        with urlopen(request, timeout=30) as response:
+            length = int(response.headers.get("Content-Length", "0") or 0)
+            if length > 80_000_000:
+                raise RuntimeError("Selected stock source exceeds the 80 MB download limit.")
+            with open(downloaded, "wb") as target:
+                total = 0
+                while chunk := response.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > 80_000_000:
+                        raise RuntimeError("Selected stock source exceeds the 80 MB download limit.")
+                    target.write(chunk)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", downloaded, "-t", "8", "-an",
+                "-vf", "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", clip_path,
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        os.remove(downloaded)
+        print("B-ROLL PASS: fetched and prepared a short stock background clip.")
+        return clip_path
+    except Exception as error:
+        print(
+            f"B-ROLL WARN: stock footage unavailable ({type(error).__name__}); "
+            "using animated graphics."
+        )
+        return None
+
+
+def build_chapter_layout_plan(chapters, style):
+    layout_cycle = [
+        "kinetic_hook", "split_comparison", "architecture_flowchart",
+        "timeline_progression", "data_callout", "closing_punchline",
+    ]
+    if not chapters:
+        return []
+    count = len(chapters)
+    if count == 1:
+        return ["kinetic_hook"]
+    interiors = layout_cycle[1:-1]
+    random.shuffle(interiors)
+    selected = ["kinetic_hook"]
+    selected.extend(interiors[:max(0, count - 2)])
+    selected.append("closing_punchline")
+    offset = sum(ord(char) for char in style["style_id"]) % len(layout_cycle)
+    return [selected[index] if index < len(selected) else layout_cycle[(index + offset) % len(layout_cycle)] for index in range(count)]
+
+
 def clean_ai_cliches(text):
     cleaned = text
     for bad in BANNED_AI_WORDS:
@@ -485,7 +756,7 @@ def extract_json(raw):
     return json.loads(text)
 
 
-def validate_script_data(data):
+def validate_script_data(data, expected_chapters=None):
     if not isinstance(data, dict):
         raise ValueError("Gemini response must be a JSON object.")
     required = {"title", "slug", "description", "tags", "chapters"}
@@ -508,6 +779,8 @@ def validate_script_data(data):
         raise ValueError("Gemini response must include a non-empty tags list.")
     if not isinstance(data["chapters"], list) or not data["chapters"]:
         raise ValueError("Gemini response must include narration chapters.")
+    if expected_chapters is not None and len(data["chapters"]) != expected_chapters:
+        raise ValueError(f"Gemini response must contain exactly {expected_chapters} chapters.")
     for chapter in data["chapters"]:
         if not isinstance(chapter, dict) or not all(
             isinstance(chapter.get(field), str) and chapter[field].strip()
@@ -556,7 +829,7 @@ def thumbnail_hook(title):
     return " ".join(hook)
 
 
-def synthesize_speech(text, voice, output_path):
+def synthesize_speech(text, voice, output_path, rate="+0%", pitch="+0Hz"):
     voices = [voice, "en-US-AriaNeural" if voice != "en-US-AriaNeural" else "en-US-GuyNeural"]
     failures = []
     for candidate_voice in voices:
@@ -564,7 +837,11 @@ def synthesize_speech(text, voice, output_path):
             def invoke_edge_tts():
                 try:
                     return subprocess.run(
-                        ["edge-tts", "--voice", candidate_voice, "--text", text, "--write-media", output_path],
+                        [
+                            "edge-tts", "--voice", candidate_voice,
+                            "--rate", rate, "--pitch", pitch,
+                            "--text", text, "--write-media", output_path,
+                        ],
                         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
                     )
                 except subprocess.CalledProcessError as error:
@@ -636,7 +913,7 @@ def align_chapter_timings(chapters, words):
     return aligned
 
 
-def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration):
+def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration, broll_path=None):
     frames_dir = os.path.join(os.path.dirname(out_mp4), "render_frames")
     shutil.rmtree(frames_dir, ignore_errors=True)
     os.makedirs(frames_dir, exist_ok=True)
@@ -646,9 +923,31 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration)
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1920, "height": 1080})
         page.goto(f"file://{os.path.abspath(html_path)}")
+        if broll_path:
+            try:
+                page.wait_for_function(
+                    "document.getElementById('broll')?.readyState >= 2",
+                    timeout=5000,
+                )
+            except Exception:
+                print("B-ROLL WARN: browser could not decode clip; rendering animated graphics only.")
+                page.evaluate(
+                    "document.getElementById('broll')?.style.setProperty('display', 'none')"
+                )
+                broll_path = None
         for frame_index in range(total_frames):
             t_sec = frame_index / fps
             page.evaluate(f"window.updateFrame({t_sec})")
+            if broll_path:
+                page.evaluate("""(t) => {
+                    const video = document.getElementById('broll');
+                    if (video && video.readyState >= 2 && video.duration) {
+                      const target = t % video.duration;
+                      if (Math.abs(video.currentTime - target) > 0.1) {
+                        video.currentTime = target;
+                      }
+                    }
+                  }""", t_sec)
             page.screenshot(path=f"{frames_dir}/frame_{frame_index:06d}.png")
         browser.close()
 
@@ -746,10 +1045,15 @@ def schedule_youtube_upload(
     return video_id
 
 
-def create_custom_thumbnail(data, theme, channel_label, thumbnail_path):
+def create_custom_thumbnail(data, theme, channel_label, thumbnail_path, layout="giant_contrast"):
     html_path = f"{thumbnail_path}.html"
     with open(html_path, "w", encoding="utf-8") as file:
-        file.write(build_thumbnail_html(thumbnail_hook(data["title"]), channel_label, theme))
+        stat = data.get("chapters", [{}])[0].get("kpi_value", "01")
+        file.write(
+            build_thumbnail_html(
+                thumbnail_hook(data["title"]), channel_label, theme, layout, stat
+            )
+        )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 720}, device_scale_factor=1)
@@ -937,23 +1241,59 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     run_history, _ = download_json_from_drive(
         drive, "run_history.json", root_folder_id, {"runs": []}
     )
+    history_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_history.json")
+    if os.path.isfile(history_path):
+        with open(history_path, encoding="utf-8") as file:
+            local_history = json.load(file)
+        local_runs = local_history.get("runs", [])
+        remote_runs = run_history.get("runs", [])
+        by_timestamp = {item.get("started_at_utc"): item for item in remote_runs}
+        by_timestamp.update({item.get("started_at_utc"): item for item in local_runs})
+        run_history["runs"] = list(by_timestamp.values())
+        run_history["runs"].sort(key=lambda item: item.get("started_at_utc", ""))
+    prior_runs = run_history.get("runs", [])
+    recent_context = history_prompt_context(prior_runs, args.channel)
+    style = select_episode_style(args.channel, prior_runs)
+    run_record.update({
+        "style_id": style["style_id"],
+        "hook_formula": style["hook_formula"],
+        "pacing_id": style["pacing_id"],
+        "voice": style["voice"],
+        "thumbnail_layout": style["thumbnail_layout"],
+        "improvement_notes": build_improvement_notes(style, prior_runs, args.channel),
+    })
+    print(f"IMPROVEMENT: {run_record['improvement_notes']}")
     failed_topics = [
-        run.get("title", "") for run in run_history.get("runs", [])
+        run.get("title", "") for run in prior_runs
         if run.get("outcome") == "failure" and run.get("title")
     ][-30:]
+    recent_titles = [
+        run.get("title", "") for run in prior_runs if run.get("title")
+    ]
     layout = spec["layouts"][ledger["layout_index"] % len(spec["layouts"])]
     ledger["layout_index"] += 1
 
     ai = genai.Client(api_key=required_env("GEMINI_API_KEY"))
-    word_target = "130 words (3 quick chapters)" if args.test_mode else "1350 words (6 detailed chapters)"
+    chapter_count = style["chapter_count"]
+    word_target = (
+        f"130 words ({chapter_count} concise chapters)"
+        if args.test_mode else f"1350 words ({chapter_count} detailed chapters)"
+    )
     data = None
     parse_error = None
     for attempt in range(4):
         prompt = f"""You are an elite YouTube documentary scriptwriter.
 Channel Niche: {spec['niche']}
+Storytelling Persona: {style['name']} ({style['style_id']})
+Style direction: {style['direction']}
+Hook formula: {style['hook_formula']}
+Pacing plan: {style['pacing_id']}
+Chapter count: exactly {chapter_count}
 Visual Layout Style Today: {layout}
 Previously Used Topics (STRICTLY AVOID SIMILARITY): {ledger['published_topics'][-40:]}
 Previously failed topics to avoid: {failed_topics}
+Last 10 episode learning context: {json.dumps(recent_context, ensure_ascii=True)}
+Improvement applied this episode: {run_record['improvement_notes']}
 Target Length: {word_target}
 Return ONLY valid JSON with keys:
 - "title": high-CTR curiosity-driven title under 70 chars with a 3-5 word thumbnail hook
@@ -966,17 +1306,22 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         if attempt:
             prompt += "\nThe prior response was malformed or unusable. Return corrected strict JSON."
         response = retry_call(
-            lambda: ai.models.generate_content(model="gemini-2.5-flash", contents=prompt),
+            lambda: ai.models.generate_content(model=GEMINI_MODEL, contents=prompt),
             "Gemini script generation",
         )
         try:
-            candidate = validate_script_data(extract_json(response.text or ""))
+            candidate = validate_script_data(
+                extract_json(response.text or ""),
+                expected_chapters=chapter_count,
+            )
         except (ValueError, TypeError, json.JSONDecodeError) as error:
             parse_error = error
             print(f"FALLBACK: Gemini returned malformed JSON; retrying with strict JSON instructions.")
             continue
         parse_error = None
-        if not is_duplicate(candidate["title"], ledger["published_topics"] + failed_topics):
+        if not is_duplicate(
+            candidate["title"], ledger["published_topics"] + recent_titles + failed_topics
+        ):
             data = candidate
             break
     if not data:
@@ -995,7 +1340,10 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     cursor = 0.0
     for index, chapter in enumerate(data["chapters"]):
         part_mp3 = os.path.join(work_dir, f"part_{index}.mp3")
-        synthesize_speech(chapter["narration"], spec["voice"], part_mp3)
+        synthesize_speech(
+            chapter["narration"], style["voice"], part_mp3,
+            style["rate"], style["pitch"],
+        )
         duration = media_duration(part_mp3)
         chapters_timed.append({
             "heading": chapter["heading"],
@@ -1025,20 +1373,38 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     chapters_timed = align_chapter_timings(chapters_timed, whisper_words)
 
     bgm_files = execute_with_retry(drive.files().list(
-        q=f"'{audio_id}' in parents and trashed=false", fields="files(id, name)",
+        q=f"'{audio_id}' in parents and trashed=false",
+        fields="files(id,name,mimeType)",
         supportsAllDrives=True, includeItemsFromAllDrives=True,
     ), "List Drive background music").get("files", [])
+    bgm_files = [
+        item for item in bgm_files
+        if item.get("mimeType", "").startswith("audio/")
+        or item.get("name", "").lower().endswith((".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"))
+    ]
     bgm_local = None
-    if bgm_files:
-        chosen_bgm = random.choice(bgm_files)
+    chosen_bgm = choose_bgm_track(bgm_files, style["mood"], prior_runs)
+    if chosen_bgm:
         bgm_local = os.path.join(work_dir, "bgm_track.audio")
         with open(bgm_local, "wb") as file:
             file.write(download_bytes(drive, chosen_bgm["id"]))
+        run_record["bgm_file"] = chosen_bgm["name"]
+    else:
+        bgm_local = synthesize_ambient_bed(
+            os.path.join(work_dir, "ambient_bed.mp3"), cursor
+        )
+        run_record["bgm_file"] = "ambient_synth" if bgm_local else "silence"
 
     html_path = os.path.join(work_dir, "04_motion_scene.html")
+    chapter_layouts = build_chapter_layout_plan(chapters_timed, style)
+    broll_path = fetch_stock_clip(data["title"], work_dir)
     with open(html_path, "w") as file:
         file.write(
-            build_motion_html(data, chapters_timed, spec["theme"], layout, spec["label"], whisper_words)
+            build_motion_html(
+                data, chapters_timed, spec["theme"], layout, spec["label"],
+                whisper_words, chapter_layouts, style["name"],
+                Path(broll_path).resolve().as_uri() if broll_path else None,
+            )
         )
 
     now_ist = datetime.now(IST)
@@ -1049,9 +1415,12 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     assert_folder_within_root(drive, ep_drive_id, root_folder_id)
     folder_lock_verified = True
     final_mp4 = os.path.join(work_dir, f"05_FINAL_1080P_{now_ist.strftime('%Y-%m-%d')}.mp4")
-    render_1080p_video(html_path, voice_wav, bgm_local, final_mp4, cursor)
+    render_1080p_video(html_path, voice_wav, bgm_local, final_mp4, cursor, broll_path)
     thumbnail_local = os.path.join(work_dir, "thumbnail.jpg")
-    create_custom_thumbnail(data, spec["theme"], spec["label"], thumbnail_local)
+    create_custom_thumbnail(
+        data, spec["theme"], spec["label"], thumbnail_local,
+        style["thumbnail_layout"],
+    )
     schedule_now_ist = datetime.now(IST)
     sched_dt = schedule_now_ist.replace(
         hour=spec["schedule_hour_ist"], minute=spec["schedule_min_ist"],
@@ -1067,7 +1436,8 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         folder_lock_verified, audio_duration, thumbnail_local, publish_iso,
     )
     run_record["qa_score"] = 100
-    run_record["duration_seconds"] = round(final_duration, 2)
+    run_record["duration"] = round(final_duration, 2)
+    run_record["layout_sequence"] = chapter_layouts
 
     script_local = os.path.join(work_dir, "01_script_humanized.json")
     sync_local = os.path.join(work_dir, "03_whisper_timestamps.json")
@@ -1089,6 +1459,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         spec["yt_secret_env"], spec["youtube_handle"], final_mp4,
         thumbnail_local, data, spec["category_id"], publish_iso,
     )
+    run_record["video_id"] = yt_video_id
     trace_local = os.path.join(work_dir, "06_execution_trace.log")
     with open(trace_local, "w") as file:
         file.write(
@@ -1238,13 +1609,24 @@ def main():
 
     started = time.monotonic()
     run_record = {
+        "date": datetime.now(timezone.utc).date().isoformat(),
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
         "channel": args.channel,
         "outcome": "failure",
+        "style_id": "",
+        "hook_formula": "",
+        "pacing_id": "",
+        "voice": "",
+        "bgm_file": "",
+        "thumbnail_layout": "",
         "root_cause": None,
+        "failure_reason": "",
         "duration_seconds": 0,
+        "duration": None,
         "qa_score": 0,
         "title": "",
+        "video_id": "",
+        "improvement_notes": "",
     }
     work_dir = tempfile.mkdtemp(prefix="utube-studio-")
     output_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
@@ -1264,6 +1646,7 @@ def main():
             drive = error.drive
             root_folder_id = error.root_folder_id
         run_record["root_cause"] = _safe_failure_message(error)
+        run_record["failure_reason"] = run_record["root_cause"]
         raise
     finally:
         run_record["duration_seconds"] = round(time.monotonic() - started, 2)

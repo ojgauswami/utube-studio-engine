@@ -63,6 +63,13 @@ uploads that directory as a workflow artifact even if rendering or upload
 fails. Drive storage-quota and permission write failures are logged and do not
 block YouTube upload; Drive read failures remain fatal where required.
 
+Each channel rotates among five documented storytelling personas with distinct
+hooks, pacing, voice/rate/pitch, thumbnail design, and mood. The edit mixes
+chapter-specific visual layouts with roughly 4.5-second motion cuts; optional
+Pexels/Pixabay keys enable stock-footage backgrounds. Run history is restored
+from the previous Actions artifact and informs topic, style, quality, and music
+selection on the next run.
+
 Manual runs default to a 45-second test render. Select a channel and run
 `Dual-Channel Daily YouTube Autopilot` from the Actions tab.
 

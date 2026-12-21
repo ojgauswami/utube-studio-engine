@@ -20,6 +20,7 @@ on:
         default: true
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -28,6 +29,22 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Locate previous run history
+        id: previous-history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PREVIOUS_RUN_ID="$(gh run list --workflow daily_autopilot.yml --branch main --limit 10 --json databaseId --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})][0].databaseId // empty")"
+          echo "run_id=$PREVIOUS_RUN_ID" >> "$GITHUB_OUTPUT"
+      - name: Restore previous run history
+        if: steps.previous-history.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: youtube-production-history
+          run-id: ${{ steps.previous-history.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ./
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -64,3 +81,11 @@ jobs:
           path: ./output/
           if-no-files-found: warn
           retention-days: 14
+      - name: Persist run history for future episodes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-production-history
+          path: ./run_history.json
+          if-no-files-found: ignore
+          retention-days: 90

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import engine
+from templates import build_motion_html, build_thumbnail_html
 
 
 class MockDriveHttpError(Exception):
@@ -174,6 +175,102 @@ class EnginePreflightTests(unittest.TestCase):
 
             with open(target, "rb") as file:
                 self.assertEqual(file.read(), b"video")
+
+    def test_style_rotation_changes_persona_hook_and_pacing(self):
+        previous = {
+            "channel": "01_TECH_AI_CHANNEL",
+            "outcome": "success",
+            "style_id": "deep_dive_breakdown",
+            "hook_formula": "hidden-system-reveal",
+            "pacing_id": "layered-investigation",
+        }
+        style = engine.select_episode_style("01_TECH_AI_CHANNEL", [previous])
+
+        self.assertNotEqual(style["style_id"], previous["style_id"])
+        self.assertNotEqual(style["hook_formula"], previous["hook_formula"])
+        self.assertNotEqual(style["pacing_id"], previous["pacing_id"])
+        self.assertIn(style, engine.styles_catalog["01_TECH_AI_CHANNEL"])
+
+    def test_script_validation_enforces_style_chapter_count(self):
+        data = {
+            "title": "Small Models Surprise Experts",
+            "slug": "small-models-surprise",
+            "description": "A concise explanation.",
+            "tags": ["AI"],
+            "chapters": [
+                {
+                    "heading": "The setup",
+                    "takeaway": "Look closely.",
+                    "kpi_value": "1",
+                    "kpi_label": "signal",
+                    "narration": "A clear explanation.",
+                },
+            ],
+        }
+
+        with self.assertRaisesRegex(ValueError, "exactly 2 chapters"):
+            engine.validate_script_data(data, expected_chapters=2)
+
+    def test_bgm_rotation_skips_tracks_used_in_recent_runs(self):
+        tracks = [{"name": "tech_drive.mp3"}, {"name": "soft_lofi.mp3"}]
+        history = [
+            {"bgm_file": "tech_drive.mp3"},
+            {"bgm_file": "soft_lofi.mp3"},
+        ]
+
+        self.assertIsNone(engine.choose_bgm_track(tracks, "tech", history))
+        chosen = engine.choose_bgm_track(
+            tracks, "tech", [{"bgm_file": "soft_lofi.mp3"}]
+        )
+        self.assertEqual(chosen["name"], "tech_drive.mp3")
+
+    def test_visual_layout_plan_mixes_scenes(self):
+        chapters = [{} for _ in range(5)]
+        style = engine.styles_catalog["01_TECH_AI_CHANNEL"][0]
+
+        plan = engine.build_chapter_layout_plan(chapters, style)
+
+        self.assertEqual(len(plan), len(chapters))
+        self.assertGreaterEqual(len(set(plan)), 5)
+        self.assertEqual(plan[0], "kinetic_hook")
+        self.assertEqual(plan[-1], "closing_punchline")
+
+    def test_scene_html_contains_micro_cuts_and_word_sync(self):
+        chapter = {
+            "heading": "A useful shift",
+            "takeaway": "Notice the evidence.",
+            "kpi_value": "42%",
+            "kpi_label": "Measured",
+            "narration": "Notice the evidence now.",
+            "start": 0.0,
+            "end": 10.0,
+        }
+        html = build_motion_html(
+            {"title": "The Hidden Pattern"},
+            [chapter],
+            {"bg": "#101010", "accent": "#00ffcc", "text": "#ffffff"},
+            "architecture_flowchart",
+            "TEST",
+            [{"word": "Notice", "start": 0.0, "end": 0.4}],
+            ["kinetic_hook"],
+            "Test Persona",
+        )
+
+        self.assertIn('Math.floor((t-active.start)/4.5)', html)
+        self.assertIn("const WORDS", html)
+        self.assertIn("layout-kinetic_hook", html)
+
+    def test_thumbnail_layouts_have_distinct_design_markers(self):
+        theme = {"bg": "#101010", "accent": "#00ffcc", "text": "#ffffff"}
+        variants = {
+            layout: build_thumbnail_html("One Clear Big Hook", "TEST", theme, layout, "42%")
+            for layout in ("giant_contrast", "split_before_after", "versus", "dark_stat")
+        }
+
+        self.assertEqual(len(set(variants.values())), 4)
+        self.assertIn("BEFORE", variants["split_before_after"])
+        self.assertIn("VS", variants["versus"])
+        self.assertIn("42%", variants["dark_stat"])
 
 
 class EngineOutputTests(unittest.TestCase):

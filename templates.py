@@ -9,10 +9,17 @@ LAYOUTS = {
     "case_study_timeline",
     "data_curve_graph",
     "step_blueprint",
+    "kinetic_hook",
+    "timeline_progression",
+    "data_callout",
+    "closing_punchline",
 }
 
 
-def build_motion_html(data, chapters_timed, theme, layout_name, channel_label, words=None):
+def build_motion_html(
+    data, chapters_timed, theme, layout_name, channel_label, words=None,
+    chapter_layouts=None, style_name="", broll_url=None,
+):
     if layout_name not in LAYOUTS:
         raise ValueError(f"Unsupported layout: {layout_name}")
 
@@ -23,6 +30,12 @@ def build_motion_html(data, chapters_timed, theme, layout_name, channel_label, w
     title_safe = html.escape(data["title"])
     channel_safe = html.escape(channel_label)
     words_json = json.dumps(words or []).replace("<", "\\u003c")
+    chapter_layouts_json = json.dumps(chapter_layouts or []).replace("<", "\\u003c")
+    style_safe = html.escape(style_name)
+    broll_element = (
+        f'<video id="broll" class="broll" muted playsinline preload="auto" src="{html.escape(broll_url, quote=True)}"></video>'
+        if broll_url else ""
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -57,11 +70,32 @@ def build_motion_html(data, chapters_timed, theme, layout_name, channel_label, w
   .visual {{ background-image:radial-gradient(circle at 50% 35%,{accent}18,transparent 58%); }}
   .node,.point,.bar,.step {{ transition:transform .1s linear,opacity .1s linear; }}
   .caption {{ text-shadow:0 2px 12px rgba(0,0,0,.8); }}
+  .visual {{ transition:filter .25s ease,transform .25s ease; animation:scene-enter .55s cubic-bezier(.2,.8,.2,1) both; }}
+  @keyframes scene-enter {{ from {{ opacity:.35; transform:scale(1.025) translateY(10px); }} to {{ opacity:1; transform:scale(1) translateY(0); }} }}
+  @keyframes shimmer {{ 0% {{ transform:translateX(-120%); }} 100% {{ transform:translateX(120%); }} }}
+  .progress {{ overflow:hidden; transition:width .12s linear; }}
+  .progress::after {{ content:""; position:absolute; inset:0; background:linear-gradient(90deg,transparent,#fff9,transparent); animation:shimmer 2.4s linear infinite; }}
+  .broll {{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.2; filter:saturate(.7) contrast(1.08); }}
+  .grid,.topbar,.stage,.caption,.progress {{ z-index:1; }}
+  .layout-kinetic_hook .hook-title {{ position:absolute; inset:150px 70px; display:grid; place-items:center; text-align:center; font-size:88px; line-height:1.04; font-weight:950; color:{accent}; text-shadow:0 10px 40px #000; }}
+  .layout-kinetic_hook .hook-rule {{ position:absolute; left:18%; right:18%; top:50%; height:5px; background:{accent}; box-shadow:0 0 30px {accent}; }}
+  .layout-timeline_progression .timeline {{ position:absolute; left:10%; right:10%; top:50%; height:6px; background:linear-gradient(90deg,{accent}30,{accent}); }}
+  .layout-timeline_progression .point {{ position:absolute; top:calc(50% - 48px); width:130px; height:88px; border-radius:18px; background:{accent}; color:{bg}; display:grid; place-items:center; font-size:22px; font-weight:900; }}
+  .layout-timeline_progression .timeline::after {{ content:""; position:absolute; left:0; top:-11px; width:28px; height:28px; border-radius:50%; background:{accent}; box-shadow:0 0 24px {accent}; animation:timeline-run 3s ease-in-out infinite alternate; }}
+  @keyframes timeline-run {{ to {{ left:calc(100% - 28px); }} }}
+  .layout-data_callout .kpi-value {{ font-size:152px; text-shadow:0 0 42px {accent}70; }}
+  .layout-data_callout .kpi {{ top:150px; }}
+  .layout-closing_punchline .closing {{ position:absolute; inset:150px 70px; display:grid; place-items:center; text-align:center; font-size:72px; line-height:1.08; font-weight:900; }}
+  .layout-closing_punchline .closing::after {{ content:""; position:absolute; left:25%; right:25%; bottom:22%; height:6px; background:{accent}; box-shadow:0 0 30px {accent}; }}
+  .layout-split_comparison .left,.layout-split_comparison .right {{ background:linear-gradient(180deg,{accent}12,transparent); border-radius:18px; }}
+  .layout-architecture_flowchart .node {{ background:linear-gradient(145deg,{accent}20,transparent); box-shadow:0 10px 38px #0008; }}
+  #layoutContent > * {{ animation:scene-enter .45s cubic-bezier(.2,.8,.2,1) both; }}
 </style>
 </head>
 <body>
+  {broll_element}
   <div class="grid"></div>
-  <div class="topbar"><div class="brand">{channel_safe}</div><div class="layout">{title_safe[:68]}</div></div>
+  <div class="topbar"><div class="brand">{channel_safe}</div><div class="layout">{style_safe or title_safe[:68]}</div></div>
   <div class="stage">
     <div><div class="chapter" id="chapter">SECTION 01</div><div class="heading" id="heading">{title_safe}</div><div class="takeaway" id="takeaway">Loading visual breakdown...</div></div>
     <div class="visual layout-{layout_name}" id="visual">
@@ -73,9 +107,17 @@ def build_motion_html(data, chapters_timed, theme, layout_name, channel_label, w
 <script>
   const CHAPTERS = {chapters_json};
   const WORDS = {words_json};
+  const CHAPTER_LAYOUTS = {chapter_layouts_json};
+  const LAYOUTS = ["kinetic_hook","split_comparison","architecture_flowchart","timeline_progression","data_callout","closing_punchline"];
   const TOTAL_DUR = CHAPTERS.length ? CHAPTERS[CHAPTERS.length-1].end : 60;
   const LAYOUT = "{layout_name}";
-  function layoutContent(active, index) {{
+  function layoutContent(active, index, visualLayout) {{
+    if (visualLayout === "kinetic_hook") return '<div class="hook-rule"></div><div class="hook-title">THE REAL<br>STORY</div>';
+    if (visualLayout === "timeline_progression") return '<div class="timeline"></div><div class="point" style="left:12%">START</div><div class="point" style="left:76%">SHIFT</div>';
+    if (visualLayout === "data_callout") return '<div class="kpi"><div class="kpi-value" id="sceneKpiValue"></div><div class="kpi-label" id="sceneKpiLabel"></div></div>';
+    if (visualLayout === "closing_punchline") return '<div class="closing">REMEMBER<br>THIS</div>';
+    if (visualLayout === "architecture_flowchart") return '<div class="node node-a">INPUT</div><div class="node node-b">SYSTEM</div><div class="node node-c">OUTPUT</div>';
+    if (visualLayout === "split_comparison") return '<div class="left">BEFORE</div><div class="right">AFTER</div>';
     if (LAYOUT === "architecture_flowchart") return '<div class="node node-a">INPUT</div><div class="node node-b">SYSTEM</div><div class="node node-c">OUTPUT</div>';
     if (LAYOUT === "split_comparison") return '<div class="left">BEFORE</div><div class="right">AFTER</div>';
     if (LAYOUT === "case_study_timeline") return '<div class="line"></div><div class="point" style="left:12%">01</div><div class="point" style="left:44%">02</div><div class="point" style="left:76%">03</div>';
@@ -88,12 +130,24 @@ def build_motion_html(data, chapters_timed, theme, layout_name, channel_label, w
     let active=CHAPTERS[0], index=0;
     for (let i=0;i<CHAPTERS.length;i++) if (t>=CHAPTERS[i].start && t<=CHAPTERS[i].end) {{ active=CHAPTERS[i]; index=i; break; }}
     if (!active) return;
+    const base=CHAPTER_LAYOUTS[index] || LAYOUTS[index%LAYOUTS.length];
+    const sceneTick=Math.floor((t-active.start)/4.5);
+    const visualLayout=LAYOUTS[(LAYOUTS.indexOf(base)+sceneTick)%LAYOUTS.length];
+    const visual=document.getElementById("visual");
+    if(visual.dataset.layout!==visualLayout) {{
+      visual.dataset.layout=visualLayout;
+      visual.className="visual layout-"+visualLayout;
+      document.getElementById("layoutContent").innerHTML=layoutContent(active,index,visualLayout);
+    }}
+    if(visualLayout==="data_callout") {{
+      document.getElementById("sceneKpiValue").textContent=active.kpi_value;
+      document.getElementById("sceneKpiLabel").textContent=active.kpi_label;
+    }}
     document.getElementById("chapter").textContent="SECTION "+String(index+1).padStart(2,"0")+" • {layout_name.upper()}";
     document.getElementById("heading").textContent=active.heading;
     document.getElementById("takeaway").textContent=active.takeaway;
     document.getElementById("kpiValue").textContent=active.kpi_value;
     document.getElementById("kpiLabel").textContent=active.kpi_label;
-    document.getElementById("layoutContent").innerHTML=layoutContent(active,index);
     const local=Math.min(1,Math.max(0,(t-active.start)/Math.max(1,active.end-active.start)));
     const nodes=document.querySelectorAll("#layoutContent .node,#layoutContent .point,#layoutContent .bar,#layoutContent .step");
     nodes.forEach((node,i)=>{{const phase=(t*.9+i*.7)%(Math.PI*2);const anchor=node.classList.contains("node-c")?"translateX(-50%) ":"";node.style.transform=anchor+"translateY("+Math.sin(phase)*12+"px) scale("+(0.98+Math.cos(phase)*.02)+")";node.style.opacity=.72+Math.sin(phase)*.18;}});
@@ -115,9 +169,17 @@ def build_motion_html(data, chapters_timed, theme, layout_name, channel_label, w
 </html>"""
 
 
-def build_thumbnail_html(hook, channel_label, theme):
+def build_thumbnail_html(hook, channel_label, theme, layout="giant_contrast", stat="01"):
     hook_safe = html.escape(re.sub(r"\s+", " ", hook).strip())
     channel_safe = html.escape(channel_label)
+    if layout not in {"giant_contrast", "split_before_after", "versus", "dark_stat"}:
+        raise ValueError(f"Unsupported thumbnail layout: {layout}")
+    detail = {
+        "giant_contrast": '<div class="hook">{hook}</div>',
+        "split_before_after": '<div class="split"><span>BEFORE</span><b>→</b><span>AFTER</span></div><div class="hook">{hook}</div>',
+        "versus": '<div class="versus"><span>OLD</span><b>VS</b><span>NEW</span></div><div class="hook">{hook}</div>',
+        "dark_stat": '<div class="stat">{stat}</div><div class="hook">{hook}</div>',
+    }[layout].format(hook=hook_safe, stat=html.escape(str(stat)))
     return f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><style>
 *{{box-sizing:border-box}}html,body{{margin:0;width:1280px;height:720px;overflow:hidden}}
@@ -128,7 +190,12 @@ background:radial-gradient(ellipse at 82% 25%,{theme["accent"]}30,transparent 38
 .brand{{position:absolute;left:108px;top:82px;color:{theme["accent"]};font-size:23px;font-weight:800;letter-spacing:4px;text-transform:uppercase}}
 .hook{{position:absolute;left:104px;top:190px;width:1010px;font-size:102px;line-height:.98;font-weight:950;letter-spacing:-4px;text-transform:uppercase;text-wrap:balance;text-shadow:0 12px 30px #0009}}
 .glow{{position:absolute;right:108px;bottom:78px;width:180px;height:8px;background:{theme["accent"]};box-shadow:0 0 34px {theme["accent"]};border-radius:10px}}
-</style><body><div class="frame"></div><div class="rail"></div><div class="brand">{channel_safe}</div><div class="hook">{hook_safe}</div><div class="glow"></div></body></html>"""
+.split,.versus{{position:absolute;top:190px;left:100px;right:100px;display:flex;justify-content:space-around;align-items:center;font-size:42px;font-weight:900;color:{theme["accent"]};letter-spacing:3px}}
+.split~.hook,.versus~.hook{{top:365px;font-size:74px}}
+.versus b{{font-size:64px;color:{theme["text"]};text-shadow:0 0 20px {theme["accent"]}}}
+.stat{{position:absolute;right:98px;top:178px;font-size:150px;line-height:1;font-weight:950;color:{theme["accent"]};text-shadow:0 0 42px {theme["accent"]}70}}
+.stat~.hook{{top:380px;font-size:72px}}
+</style><body><div class="frame"></div><div class="rail"></div><div class="brand">{channel_safe}</div>{detail}<div class="glow"></div></body></html>"""
 
 
 def build_banner_html(channel_label, niche, theme):
