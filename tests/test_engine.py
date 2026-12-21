@@ -4,9 +4,17 @@ import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest import mock
 
 import engine
+
+
+class MockDriveHttpError(Exception):
+    def __init__(self, status, content):
+        super().__init__(content.decode("utf-8"))
+        self.resp = SimpleNamespace(status=status)
+        self.content = content
 
 
 class EnginePreflightTests(unittest.TestCase):
@@ -93,6 +101,79 @@ class EnginePreflightTests(unittest.TestCase):
 
         self.assertEqual(operation.call_count, 3)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+
+    def test_drive_preflight_warns_and_continues_on_storage_quota_error(self):
+        quota_error = MockDriveHttpError(
+            403,
+            b'{"error":{"errors":[{"reason":"storageQuotaExceeded","message":"Service Accounts do not have storage quota"}]}}',
+        )
+        drive = mock.Mock()
+        drive.files.return_value.get.return_value.execute.return_value = {
+            "id": "root-id",
+            "name": "utubeuploda",
+            "mimeType": "application/vnd.google-apps.folder",
+        }
+        drive.files.return_value.create.return_value.execute.side_effect = quota_error
+        token = json.dumps({"refresh_token": "placeholder"})
+        env = {
+            "GDRIVE_ROOT_FOLDER_ID": "root-id",
+            "GDRIVE_SERVICE_ACCOUNT_JSON": json.dumps({"type": "service_account"}),
+            "GEMINI_API_KEY": "placeholder",
+            "YT_TOKEN_TECH_AI": token,
+            "YT_TOKEN_PSYCH_MINDSET": token,
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(engine, "get_drive_service", return_value=drive),
+            mock.patch.object(engine, "MediaFileUpload"),
+            mock.patch.object(engine, "validate_youtube_oauth", return_value=True),
+            mock.patch("builtins.print") as print_mock,
+        ):
+            result = engine.preflight()
+
+        warnings = [call.args[0] for call in print_mock.call_args_list]
+        self.assertTrue(any("PREFLIGHT WARN" in line for line in warnings))
+        self.assertTrue(any("storageQuotaExceeded" in line for line in warnings))
+        self.assertIs(result[0], drive)
+
+    def test_drive_file_upload_returns_none_on_quota_or_permission_403(self):
+        errors = (
+            b'{"error":{"errors":[{"reason":"storageQuotaExceeded","message":"quota exceeded"}]}}',
+            b'{"error":{"errors":[{"reason":"insufficientFilePermissions","message":"permission denied"}]}}',
+        )
+        for error_content in errors:
+            with self.subTest(error=error_content):
+                drive = mock.Mock()
+                drive.files.return_value.create.return_value.execute.side_effect = MockDriveHttpError(
+                    403, error_content
+                )
+                with (
+                    mock.patch.object(engine, "MediaFileUpload"),
+                    mock.patch("builtins.print") as print_mock,
+                ):
+                    result = engine.upload_or_update_file(
+                        drive, "asset.mp4", "asset.mp4", "folder-id", "video/mp4"
+                    )
+
+                self.assertIsNone(result)
+                self.assertTrue(any(
+                    "DRIVE WARNING" in call.args[0]
+                    for call in print_mock.call_args_list
+                ))
+                kwargs = drive.files.return_value.create.call_args.kwargs
+                self.assertTrue(kwargs["supportsAllDrives"])
+
+    def test_local_output_asset_is_copied(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = os.path.join(directory, "render.mp4")
+            output = os.path.join(directory, "output")
+            with open(source, "wb") as file:
+                file.write(b"video")
+
+            target = engine.save_output_file(source, output, "final.mp4")
+
+            with open(target, "rb") as file:
+                self.assertEqual(file.read(), b"video")
 
 
 class EngineOutputTests(unittest.TestCase):

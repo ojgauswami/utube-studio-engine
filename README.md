@@ -57,6 +57,12 @@ labeled failure. Completed and failed runs are recorded locally in the ignored
 `run_history.csv` at the Drive root. Failed topics are excluded from later
 topic generation.
 
+Rendered MP4s, designed thumbnails, generated banners, metadata, and run
+history are also saved under the ignored `output/` directory. GitHub Actions
+uploads that directory as a workflow artifact even if rendering or upload
+fails. Drive storage-quota and permission write failures are logged and do not
+block YouTube upload; Drive read failures remain fatal where required.
+
 Manual runs default to a 45-second test render. Select a channel and run
 `Dual-Channel Daily YouTube Autopilot` from the Actions tab.
 

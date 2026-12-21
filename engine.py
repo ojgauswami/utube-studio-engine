@@ -110,6 +110,42 @@ def _http_status(error):
     )
 
 
+def _drive_error_reason(error):
+    content = getattr(error, "content", b"")
+    if isinstance(content, bytes):
+        content = content.decode("utf-8", errors="replace")
+    detail = f"{error} {content}".lower()
+    if "storagequotaexceeded" in detail or "do not have storage quota" in detail:
+        return "storageQuotaExceeded"
+    if any(term in detail for term in (
+        "insufficientpermissions", "insufficientfilepermissions",
+        "permission denied", "access denied", "forbidden",
+        "does not have sufficient permissions",
+    )):
+        return "permission denied"
+    if _http_status(error) == 403:
+        return "Drive permission/quota denied"
+    return None
+
+
+def _is_optional_drive_write_error(error):
+    return _drive_error_reason(error) is not None
+
+
+def best_effort_drive_write(operation, label):
+    try:
+        return operation()
+    except Exception as error:
+        reason = _drive_error_reason(error)
+        if reason is None:
+            raise
+        print(
+            f"DRIVE WARNING: {label} skipped ({reason}; HTTP {_http_status(error)}). "
+            "The local output artifact will be retained."
+        )
+        return None
+
+
 def _is_transient(error):
     status = _http_status(error)
     if status is not None:
@@ -215,14 +251,23 @@ def validate_drive_root(drive, root_folder_id):
         raise RuntimeError(
             "GDRIVE_ROOT_FOLDER_ID does not identify the expected utubeuploda folder."
         )
-    scratch = execute_with_retry(
-        drive.files().create(
-            body={"name": f".utube-studio-preflight-{int(time.time())}.tmp", "parents": [root_folder_id]},
-            fields="id",
-            supportsAllDrives=True,
-        ),
-        "Google Drive root write",
-    )
+    with tempfile.NamedTemporaryFile(prefix="drive-preflight-", suffix=".txt") as scratch_file:
+        scratch_file.write(b"Drive preflight verification\n")
+        scratch_file.flush()
+        scratch = best_effort_drive_write(
+            lambda: execute_with_retry(
+                drive.files().create(
+                    body={"name": f".utube-studio-preflight-{int(time.time())}.txt", "parents": [root_folder_id]},
+                    media_body=MediaFileUpload(scratch_file.name, mimetype="text/plain"),
+                    fields="id",
+                    supportsAllDrives=True,
+                ),
+                "Google Drive root write verification",
+            ),
+            "Drive root write verification",
+        )
+    if scratch is None:
+        return False
     file_id = scratch.get("id")
     try:
         execute_with_retry(
@@ -230,10 +275,14 @@ def validate_drive_root(drive, root_folder_id):
             "Google Drive verification read",
         )
     finally:
-        execute_with_retry(
-            drive.files().delete(fileId=file_id, supportsAllDrives=True),
-            "Google Drive preflight cleanup",
+        best_effort_drive_write(
+            lambda: execute_with_retry(
+                drive.files().delete(fileId=file_id, supportsAllDrives=True),
+                "Google Drive preflight cleanup",
+            ),
+            "Drive preflight cleanup",
         )
+    return True
 
 
 def preflight():
@@ -242,8 +291,11 @@ def preflight():
     drive = None
     try:
         drive = get_drive_service()
-        validate_drive_root(drive, root_folder_id)
-        print("PREFLIGHT PASS: Google Drive root connectivity and read/write verification.")
+        can_write = validate_drive_root(drive, root_folder_id)
+        if can_write:
+            print("PREFLIGHT PASS: Google Drive root connectivity and read/write verification.")
+        else:
+            print("PREFLIGHT WARN: Drive media writes unavailable; local output fallback is enabled.")
     except Exception as error:
         print(f"PREFLIGHT FAIL: Google Drive root: {error}")
         failures.append(f"Google Drive root: {error}")
@@ -320,22 +372,34 @@ def find_or_create_folder(drive, name, parent_id):
         "and mimeType='application/vnd.google-apps.folder' and trashed=false"
     )
     results = execute_with_retry(
-        drive.files().list(q=query, fields="files(id, name)"),
+        drive.files().list(
+            q=query, fields="files(id, name)",
+            supportsAllDrives=True, includeItemsFromAllDrives=True,
+        ),
         f"Find Drive folder {name}",
     ).get("files", [])
     if results:
         return results[0]["id"]
     metadata = {"name": name, "mimeType": "application/vnd.google-apps.folder", "parents": [parent_id]}
-    return execute_with_retry(
-        drive.files().create(body=metadata, fields="id"),
+    created = best_effort_drive_write(
+        lambda: execute_with_retry(
+            drive.files().create(
+                body=metadata, fields="id", supportsAllDrives=True,
+            ),
+            f"Create Drive folder {name}",
+        ),
         f"Create Drive folder {name}",
-    )["id"]
+    )
+    return created["id"] if created else parent_id
 
 
 def download_json_from_drive(drive, filename, parent_id, default_obj):
     query = f"name='{filename}' and '{parent_id}' in parents and trashed=false"
     results = execute_with_retry(
-        drive.files().list(q=query, fields="files(id)"),
+        drive.files().list(
+            q=query, fields="files(id)",
+            supportsAllDrives=True, includeItemsFromAllDrives=True,
+        ),
         f"Find Drive file {filename}",
     ).get("files", [])
     if not results:
@@ -345,7 +409,9 @@ def download_json_from_drive(drive, filename, parent_id, default_obj):
 
 def download_json_by_id(drive, file_id):
     buf = io.BytesIO()
-    downloader = MediaIoBaseDownload(buf, drive.files().get_media(fileId=file_id))
+    downloader = MediaIoBaseDownload(
+        buf, drive.files().get_media(fileId=file_id, supportsAllDrives=True)
+    )
     done = False
     while not done:
         _, done = retry_call(downloader.next_chunk, "Download Drive JSON chunk")
@@ -354,7 +420,9 @@ def download_json_by_id(drive, file_id):
 
 def download_bytes(drive, file_id):
     buf = io.BytesIO()
-    downloader = MediaIoBaseDownload(buf, drive.files().get_media(fileId=file_id))
+    downloader = MediaIoBaseDownload(
+        buf, drive.files().get_media(fileId=file_id, supportsAllDrives=True)
+    )
     done = False
     while not done:
         _, done = retry_call(downloader.next_chunk, "Download Drive file chunk")
@@ -364,15 +432,36 @@ def download_bytes(drive, file_id):
 def upload_or_update_file(drive, local_path, drive_name, parent_id, mime_type="application/octet-stream", existing_id=None):
     media = MediaFileUpload(local_path, mimetype=mime_type, resumable=True)
     if existing_id:
-        return execute_with_retry(
-            drive.files().update(fileId=existing_id, media_body=media),
+        updated = best_effort_drive_write(
+            lambda: execute_with_retry(
+                drive.files().update(
+                    fileId=existing_id, media_body=media, supportsAllDrives=True,
+                ),
+                f"Update Drive file {drive_name}",
+            ),
             f"Update Drive file {drive_name}",
-        )["id"]
+        )
+        return updated["id"] if updated else None
     metadata = {"name": drive_name, "parents": [parent_id]}
-    return execute_with_retry(
-        drive.files().create(body=metadata, media_body=media, fields="id"),
+    uploaded = best_effort_drive_write(
+        lambda: execute_with_retry(
+            drive.files().create(
+                body=metadata, media_body=media, fields="id",
+                supportsAllDrives=True,
+            ),
+            f"Upload Drive file {drive_name}",
+        ),
         f"Upload Drive file {drive_name}",
-    )["id"]
+    )
+    return uploaded["id"] if uploaded else None
+
+
+def save_output_file(source_path, output_dir, output_name=None):
+    os.makedirs(output_dir, exist_ok=True)
+    target_path = os.path.join(output_dir, output_name or os.path.basename(source_path))
+    shutil.copy2(source_path, target_path)
+    print(f"LOCAL OUTPUT: saved {target_path}")
+    return target_path
 
 
 def is_duplicate(title, history_titles, threshold=0.55):
@@ -684,11 +773,12 @@ def create_custom_thumbnail(data, theme, channel_label, thumbnail_path):
     os.remove(html_path)
 
 
-def ensure_brand_banner(drive, brand_folder_id, channel_label, niche, theme, work_dir):
+def ensure_brand_banner(drive, brand_folder_id, channel_label, niche, theme, work_dir, output_dir):
     files = execute_with_retry(
         drive.files().list(
             q=f"'{brand_folder_id}' in parents and trashed=false",
             fields="files(id,name,mimeType)",
+            supportsAllDrives=True, includeItemsFromAllDrives=True,
         ),
         "Check Drive brand assets",
     ).get("files", [])
@@ -728,10 +818,11 @@ def ensure_brand_banner(drive, brand_folder_id, channel_label, niche, theme, wor
             or int(banner_stream.get("height", 0)) != 1440
         ):
             raise RuntimeError("Generated brand banner is not a valid 2560x1440 PNG.")
+        save_output_file(banner_path, output_dir)
         upload_or_update_file(
             drive, banner_path, "brand_banner_auto_generated.png", brand_folder_id, "image/png"
         )
-        print("BRAND PASS: generated and saved a 2560x1440 banner.")
+        print("BRAND PASS: generated a 2560x1440 banner; saved locally and attempted Drive archive.")
     if existing_avatar:
         print(f"BRAND PASS: existing avatar asset {existing_avatar['name']} found.")
     else:
@@ -826,7 +917,7 @@ def run_quality_gates(
     return final_duration
 
 
-def run_pipeline(args, drive, root_folder_id, run_record, work_dir):
+def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     spec = CHANNEL_SPECS[args.channel]
     ch_folder_id = find_or_create_folder(drive, args.channel, root_folder_id)
     assert_folder_within_root(drive, ch_folder_id, root_folder_id)
@@ -836,7 +927,9 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir):
     assert_folder_within_root(drive, brand_id, root_folder_id)
     assert_folder_within_root(drive, audio_id, root_folder_id)
     assert_folder_within_root(drive, episodes_root_id, root_folder_id)
-    ensure_brand_banner(drive, brand_id, spec["label"], spec["niche"], spec["theme"], work_dir)
+    ensure_brand_banner(
+        drive, brand_id, spec["label"], spec["niche"], spec["theme"], work_dir, output_dir
+    )
 
     ledger, ledger_file_id = download_json_from_drive(
         drive, "history_ledger.json", brand_id, {"published_topics": [], "layout_index": 0}
@@ -932,7 +1025,8 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     chapters_timed = align_chapter_timings(chapters_timed, whisper_words)
 
     bgm_files = execute_with_retry(drive.files().list(
-        q=f"'{audio_id}' in parents and trashed=false", fields="files(id, name)"
+        q=f"'{audio_id}' in parents and trashed=false", fields="files(id, name)",
+        supportsAllDrives=True, includeItemsFromAllDrives=True,
     ), "List Drive background music").get("files", [])
     bgm_local = None
     if bgm_files:
@@ -980,6 +1074,10 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     with open(script_local, "w") as file:
         json.dump(data, file, indent=2)
 
+    save_output_file(final_mp4, output_dir)
+    save_output_file(thumbnail_local, output_dir)
+    save_output_file(script_local, output_dir, "metadata.json")
+
     upload_or_update_file(drive, script_local, "01_script_humanized.json", ep_drive_id, "application/json")
     upload_or_update_file(drive, voice_wav, "02_voice_master.wav", ep_drive_id, "audio/wav")
     upload_or_update_file(drive, sync_local, "03_whisper_timestamps.json", ep_drive_id, "application/json")
@@ -1011,7 +1109,10 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
 
     csv_query = f"name='production_audit_log.csv' and '{ch_folder_id}' in parents and trashed=false"
     csv_results = execute_with_retry(
-        drive.files().list(q=csv_query, fields="files(id)"),
+        drive.files().list(
+            q=csv_query, fields="files(id)",
+            supportsAllDrives=True, includeItemsFromAllDrives=True,
+        ),
         "Find channel production audit",
     ).get("files", [])
     csv_id = csv_results[0]["id"] if csv_results else None
@@ -1057,7 +1158,7 @@ def _safe_failure_message(error):
     return message[:2000]
 
 
-def persist_run_record(record, drive, root_folder_id, work_dir):
+def persist_run_record(record, drive, root_folder_id, work_dir, output_dir):
     local_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_history.json")
     local_history = {"runs": []}
     if os.path.isfile(local_path):
@@ -1069,50 +1170,63 @@ def persist_run_record(record, drive, root_folder_id, work_dir):
     with open(staged_history, "w", encoding="utf-8") as file:
         json.dump(local_history, file, indent=2)
     os.replace(staged_history, local_path)
+    save_output_file(local_path, output_dir)
 
     if drive is None or not root_folder_id:
         return
-    remote_history, history_file_id = download_json_from_drive(
-        drive, "run_history.json", root_folder_id, {"runs": []}
-    )
-    remote_history.setdefault("runs", []).append(record)
-    remote_history["runs"] = remote_history["runs"][-1000:]
-    with open(staged_history, "w", encoding="utf-8") as file:
-        json.dump(remote_history, file, indent=2)
-    upload_or_update_file(
-        drive, staged_history, "run_history.json", root_folder_id,
-        "application/json", history_file_id,
-    )
+    try:
+        remote_history, history_file_id = download_json_from_drive(
+            drive, "run_history.json", root_folder_id, {"runs": []}
+        )
+        remote_history.setdefault("runs", []).append(record)
+        remote_history["runs"] = remote_history["runs"][-1000:]
+        with open(staged_history, "w", encoding="utf-8") as file:
+            json.dump(remote_history, file, indent=2)
+        upload_or_update_file(
+            drive, staged_history, "run_history.json", root_folder_id,
+            "application/json", history_file_id,
+        )
 
-    audit_query = (
-        "name='run_history.csv' and "
-        f"'{root_folder_id}' in parents and trashed=false"
-    )
-    audit_results = execute_with_retry(
-        drive.files().list(q=audit_query, fields="files(id)"),
-        "Find Drive run-history audit",
-    ).get("files", [])
-    audit_file_id = audit_results[0]["id"] if audit_results else None
-    audit_path = os.path.join(work_dir, "run_history.csv")
-    if audit_file_id:
-        with open(audit_path, "wb") as file:
-            file.write(download_bytes(drive, audit_file_id))
-    else:
-        with open(audit_path, "w", newline="", encoding="utf-8") as file:
+        audit_query = (
+            "name='run_history.csv' and "
+            f"'{root_folder_id}' in parents and trashed=false"
+        )
+        audit_results = execute_with_retry(
+            drive.files().list(
+                q=audit_query, fields="files(id)",
+                supportsAllDrives=True, includeItemsFromAllDrives=True,
+            ),
+            "Find Drive run-history audit",
+        ).get("files", [])
+        audit_file_id = audit_results[0]["id"] if audit_results else None
+        audit_path = os.path.join(work_dir, "run_history.csv")
+        if audit_file_id:
+            with open(audit_path, "wb") as file:
+                file.write(download_bytes(drive, audit_file_id))
+        else:
+            with open(audit_path, "w", newline="", encoding="utf-8") as file:
+                csv.writer(file).writerow([
+                    "started_at_utc", "channel", "outcome", "title",
+                    "root_cause", "duration_seconds", "qa_score",
+                ])
+        with open(audit_path, "a", newline="", encoding="utf-8") as file:
             csv.writer(file).writerow([
-                "started_at_utc", "channel", "outcome", "title",
-                "root_cause", "duration_seconds", "qa_score",
+                record["started_at_utc"], record["channel"], record["outcome"],
+                record.get("title", ""), record.get("root_cause", ""),
+                record["duration_seconds"], record["qa_score"],
             ])
-    with open(audit_path, "a", newline="", encoding="utf-8") as file:
-        csv.writer(file).writerow([
-            record["started_at_utc"], record["channel"], record["outcome"],
-            record.get("title", ""), record.get("root_cause", ""),
-            record["duration_seconds"], record["qa_score"],
-        ])
-    upload_or_update_file(
-        drive, audit_path, "run_history.csv", root_folder_id,
-        "text/csv", audit_file_id,
-    )
+        upload_or_update_file(
+            drive, audit_path, "run_history.csv", root_folder_id,
+            "text/csv", audit_file_id,
+        )
+    except Exception as error:
+        if not _is_optional_drive_write_error(error):
+            raise
+        print(
+            f"DRIVE WARNING: run-history Drive persistence skipped "
+            f"({_drive_error_reason(error)}; HTTP {_http_status(error)}). "
+            "The local output artifact is retained."
+        )
 
 
 def main():
@@ -1133,11 +1247,17 @@ def main():
         "title": "",
     }
     work_dir = tempfile.mkdtemp(prefix="utube-studio-")
+    output_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output")
+    output_dir = os.path.join(
+        output_root,
+        f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{args.channel}",
+    )
+    os.makedirs(output_dir, exist_ok=True)
     drive = None
     root_folder_id = os.environ.get("GDRIVE_ROOT_FOLDER_ID", "").strip()
     try:
         drive, root_folder_id = preflight()
-        run_pipeline(args, drive, root_folder_id, run_record, work_dir)
+        run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir)
         run_record["outcome"] = "success"
     except Exception as error:
         if isinstance(error, PreflightError):
@@ -1148,7 +1268,7 @@ def main():
     finally:
         run_record["duration_seconds"] = round(time.monotonic() - started, 2)
         try:
-            persist_run_record(run_record, drive, root_folder_id, work_dir)
+            persist_run_record(run_record, drive, root_folder_id, work_dir, output_dir)
         except Exception as ledger_error:
             if run_record["outcome"] == "failure":
                 print(f"RUN HISTORY WARNING: could not persist outcome: {_safe_failure_message(ledger_error)}")

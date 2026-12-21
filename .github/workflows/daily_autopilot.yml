@@ -56,3 +56,11 @@ jobs:
           else
             python engine.py --channel "02_PSYCH_MINDSET_CHANNEL"
           fi
+      - name: Upload local production outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-production-output-${{ github.run_id }}
+          path: ./output/
+          if-no-files-found: warn
+          retention-days: 14
