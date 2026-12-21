@@ -48,6 +48,15 @@ The workflow runs at 08:00 IST and 10:00 IST and can also be started manually.
 The pipeline uploads video metadata and a generated custom thumbnail, then
 schedules the video as private for its configured publish time.
 
+Before any script generation or rendering, the pipeline verifies all five
+required environment variables, reads and writes a temporary verification file
+inside the configured Drive root, and refreshes both YouTube OAuth tokens to
+confirm their expected channel IDs. A failed preflight stops the run with a
+labeled failure. Completed and failed runs are recorded locally in the ignored
+`run_history.json` and, when Drive is reachable, in `run_history.json` and
+`run_history.csv` at the Drive root. Failed topics are excluded from later
+topic generation.
+
 Manual runs default to a 45-second test render. Select a channel and run
 `Dual-Channel Daily YouTube Autopilot` from the Actions tab.
 

@@ -1,5 +1,6 @@
 import argparse
 import base64
+import binascii
 import csv
 import difflib
 import io
@@ -9,9 +10,12 @@ import random
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytz
+from google.auth.transport.requests import Request
 from faster_whisper import WhisperModel
 from google import genai
 from google.oauth2 import credentials as oauth_credentials
@@ -20,7 +24,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from playwright.sync_api import sync_playwright
 
-from templates import build_motion_html
+from templates import build_banner_html, build_motion_html, build_thumbnail_html
 
 IST = pytz.timezone("Asia/Kolkata")
 YOUTUBE_PRIVACY_STATUS = "private"
@@ -54,6 +58,18 @@ CHANNEL_SPECS = {
         "category_id": "27",
     },
 }
+EXPECTED_CHANNEL_IDS = {
+    "01_TECH_AI_CHANNEL": "UC_mq8f5pBhIgLfFPX2y5lBA",
+    "02_PSYCH_MINDSET_CHANNEL": "UCQ2zxC2Niw38B2jplrij7ng",
+}
+RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+
+
+class PreflightError(RuntimeError):
+    def __init__(self, message, drive, root_folder_id):
+        super().__init__(message)
+        self.drive = drive
+        self.root_folder_id = root_folder_id
 
 
 def required_env(name):
@@ -85,6 +101,172 @@ def decode_channel_token(raw_token):
     return json.loads(raw_token)
 
 
+def _http_status(error):
+    response = getattr(error, "resp", None)
+    return (
+        getattr(response, "status", None)
+        or getattr(error, "status_code", None)
+        or getattr(error, "code", None)
+    )
+
+
+def _is_transient(error):
+    status = _http_status(error)
+    if status is not None:
+        try:
+            return int(status) in RETRYABLE_HTTP_STATUSES
+        except (TypeError, ValueError):
+            return False
+    message = str(error).lower()
+    return (
+        isinstance(error, (TimeoutError, ConnectionError))
+        or any(f"{code}" in message for code in RETRYABLE_HTTP_STATUSES)
+    )
+
+
+def retry_call(operation, label, attempts=4):
+    for attempt in range(attempts):
+        try:
+            return operation()
+        except Exception as error:
+            if attempt + 1 == attempts or not _is_transient(error):
+                raise
+            delay = min(2 ** attempt, 8)
+            print(f"RETRY: {label} transient failure; attempt {attempt + 2}/{attempts} in {delay}s.")
+            time.sleep(delay)
+
+
+def execute_with_retry(request, label="Google API request"):
+    return retry_call(request.execute, label)
+
+
+def check_required_environment():
+    required = (
+        "GDRIVE_ROOT_FOLDER_ID",
+        "GDRIVE_SERVICE_ACCOUNT_JSON",
+        "GEMINI_API_KEY",
+        "YT_TOKEN_TECH_AI",
+        "YT_TOKEN_PSYCH_MINDSET",
+    )
+    failures = []
+    for name in required:
+        try:
+            required_env(name)
+            print(f"PREFLIGHT PASS: required environment {name}")
+        except RuntimeError as error:
+            print(f"PREFLIGHT FAIL: {error}")
+            failures.append(str(error))
+    if failures:
+        raise RuntimeError("Preflight failed: " + "; ".join(failures))
+    root_folder_id = required_env("GDRIVE_ROOT_FOLDER_ID")
+    if root_folder_id in {".", "root"}:
+        raise RuntimeError(
+            "PREFLIGHT FAIL: GDRIVE_ROOT_FOLDER_ID is set to a Drive alias "
+            f"({root_folder_id}); set it to the utubeuploda folder ID."
+        )
+    try:
+        json_env("GDRIVE_SERVICE_ACCOUNT_JSON")
+        for name in ("YT_TOKEN_TECH_AI", "YT_TOKEN_PSYCH_MINDSET"):
+            decode_channel_token(required_env(name))
+        print("PREFLIGHT PASS: service-account JSON and both OAuth token payloads decode.")
+    except (ValueError, TypeError, binascii.Error) as error:
+        raise RuntimeError(f"PREFLIGHT FAIL: malformed credential JSON: {error}") from error
+    return root_folder_id
+
+
+def validate_youtube_oauth(channel_name):
+    spec = CHANNEL_SPECS[channel_name]
+    token = decode_channel_token(required_env(spec["yt_secret_env"]))
+    if token.get("channel_handle", "").lower() != spec["youtube_handle"].lower():
+        raise RuntimeError(
+            f"{spec['yt_secret_env']} is not labeled for {spec['youtube_handle']}."
+        )
+    credentials = oauth_credentials.Credentials.from_authorized_user_info(
+        token, scopes=token.get("scopes"),
+    )
+    retry_call(lambda: credentials.refresh(Request()), f"{spec['youtube_handle']} OAuth refresh")
+    youtube = build("youtube", "v3", credentials=credentials)
+    response = execute_with_retry(
+        youtube.channels().list(part="snippet", mine=True, maxResults=50),
+        f"{spec['youtube_handle']} channel lookup",
+    )
+    actual_ids = {item.get("id") for item in response.get("items", [])}
+    expected_id = EXPECTED_CHANNEL_IDS[channel_name]
+    if expected_id not in actual_ids or token.get("channel_id") != expected_id:
+        raise RuntimeError(
+            f"OAuth token for {spec['youtube_handle']} does not resolve to expected "
+            f"channel {expected_id}."
+        )
+    return True
+
+
+def validate_drive_root(drive, root_folder_id):
+    metadata = execute_with_retry(
+        drive.files().get(
+            fileId=root_folder_id,
+            fields="id,name,mimeType",
+            supportsAllDrives=True,
+        ),
+        "Google Drive root read",
+    )
+    if metadata.get("mimeType") != "application/vnd.google-apps.folder":
+        raise RuntimeError("GDRIVE_ROOT_FOLDER_ID does not identify a Drive folder.")
+    if metadata.get("name") != "utubeuploda":
+        raise RuntimeError(
+            "GDRIVE_ROOT_FOLDER_ID does not identify the expected utubeuploda folder."
+        )
+    scratch = execute_with_retry(
+        drive.files().create(
+            body={"name": f".utube-studio-preflight-{int(time.time())}.tmp", "parents": [root_folder_id]},
+            fields="id",
+            supportsAllDrives=True,
+        ),
+        "Google Drive root write",
+    )
+    file_id = scratch.get("id")
+    try:
+        execute_with_retry(
+            drive.files().get(fileId=file_id, fields="id", supportsAllDrives=True),
+            "Google Drive verification read",
+        )
+    finally:
+        execute_with_retry(
+            drive.files().delete(fileId=file_id, supportsAllDrives=True),
+            "Google Drive preflight cleanup",
+        )
+
+
+def preflight():
+    root_folder_id = check_required_environment()
+    failures = []
+    drive = None
+    try:
+        drive = get_drive_service()
+        validate_drive_root(drive, root_folder_id)
+        print("PREFLIGHT PASS: Google Drive root connectivity and read/write verification.")
+    except Exception as error:
+        print(f"PREFLIGHT FAIL: Google Drive root: {error}")
+        failures.append(f"Google Drive root: {error}")
+    for channel_name in CHANNEL_SPECS:
+        spec = CHANNEL_SPECS[channel_name]
+        try:
+            validate_youtube_oauth(channel_name)
+            print(
+                f"PREFLIGHT PASS: OAuth refresh and channel ID for "
+                f"{spec['youtube_handle']} ({EXPECTED_CHANNEL_IDS[channel_name]})."
+            )
+        except Exception as error:
+            print(f"PREFLIGHT FAIL: {spec['youtube_handle']}: {error}")
+            failures.append(f"{spec['youtube_handle']}: {error}")
+    if failures:
+        raise PreflightError(
+            "Preflight failed: " + "; ".join(failures),
+            drive,
+            root_folder_id,
+        )
+    return drive, root_folder_id
+
+
 def json_env(name):
     value = required_env(name)
     if value.startswith("base64:"):
@@ -112,9 +294,12 @@ def assert_folder_within_root(drive, folder_id, root_folder_id):
             break
         visited.add(current_id)
         try:
-            metadata = drive.files().get(
-                fileId=current_id, fields="id,name,parents", supportsAllDrives=True
-            ).execute()
+            metadata = execute_with_retry(
+                drive.files().get(
+                    fileId=current_id, fields="id,name,parents", supportsAllDrives=True
+                ),
+                "Google Drive folder ancestry lookup",
+            )
         except Exception as exc:
             raise RuntimeError(
                 f"Folder-lock failed: cannot inspect Drive folder {current_id}"
@@ -134,16 +319,25 @@ def find_or_create_folder(drive, name, parent_id):
         f"name='{escaped_name}' and '{parent_id}' in parents "
         "and mimeType='application/vnd.google-apps.folder' and trashed=false"
     )
-    results = drive.files().list(q=query, fields="files(id, name)").execute().get("files", [])
+    results = execute_with_retry(
+        drive.files().list(q=query, fields="files(id, name)"),
+        f"Find Drive folder {name}",
+    ).get("files", [])
     if results:
         return results[0]["id"]
     metadata = {"name": name, "mimeType": "application/vnd.google-apps.folder", "parents": [parent_id]}
-    return drive.files().create(body=metadata, fields="id").execute()["id"]
+    return execute_with_retry(
+        drive.files().create(body=metadata, fields="id"),
+        f"Create Drive folder {name}",
+    )["id"]
 
 
 def download_json_from_drive(drive, filename, parent_id, default_obj):
     query = f"name='{filename}' and '{parent_id}' in parents and trashed=false"
-    results = drive.files().list(q=query, fields="files(id)").execute().get("files", [])
+    results = execute_with_retry(
+        drive.files().list(q=query, fields="files(id)"),
+        f"Find Drive file {filename}",
+    ).get("files", [])
     if not results:
         return default_obj, None
     return download_json_by_id(drive, results[0]["id"]), results[0]["id"]
@@ -154,7 +348,7 @@ def download_json_by_id(drive, file_id):
     downloader = MediaIoBaseDownload(buf, drive.files().get_media(fileId=file_id))
     done = False
     while not done:
-        _, done = downloader.next_chunk()
+        _, done = retry_call(downloader.next_chunk, "Download Drive JSON chunk")
     return json.loads(buf.getvalue().decode("utf-8"))
 
 
@@ -163,16 +357,22 @@ def download_bytes(drive, file_id):
     downloader = MediaIoBaseDownload(buf, drive.files().get_media(fileId=file_id))
     done = False
     while not done:
-        _, done = downloader.next_chunk()
+        _, done = retry_call(downloader.next_chunk, "Download Drive file chunk")
     return buf.getvalue()
 
 
 def upload_or_update_file(drive, local_path, drive_name, parent_id, mime_type="application/octet-stream", existing_id=None):
     media = MediaFileUpload(local_path, mimetype=mime_type, resumable=True)
     if existing_id:
-        return drive.files().update(fileId=existing_id, media_body=media).execute()["id"]
+        return execute_with_retry(
+            drive.files().update(fileId=existing_id, media_body=media),
+            f"Update Drive file {drive_name}",
+        )["id"]
     metadata = {"name": drive_name, "parents": [parent_id]}
-    return drive.files().create(body=metadata, media_body=media, fields="id").execute()["id"]
+    return execute_with_retry(
+        drive.files().create(body=metadata, media_body=media, fields="id"),
+        f"Upload Drive file {drive_name}",
+    )["id"]
 
 
 def is_duplicate(title, history_titles, threshold=0.55):
@@ -194,6 +394,107 @@ def extract_json(raw):
     text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s*```$", "", text)
     return json.loads(text)
+
+
+def validate_script_data(data):
+    if not isinstance(data, dict):
+        raise ValueError("Gemini response must be a JSON object.")
+    required = {"title", "slug", "description", "tags", "chapters"}
+    if not required.issubset(data):
+        raise ValueError("Gemini response is missing required metadata fields.")
+    if any(
+        not isinstance(data[field], str) or not data[field].strip()
+        for field in ("slug", "description")
+    ):
+        raise ValueError("Gemini response must include non-empty slug and description strings.")
+    if not isinstance(data["title"], str) or not 1 <= len(data["title"].strip()) < 70:
+        raise ValueError("Title must be a non-empty curiosity hook under 70 characters.")
+    if not 3 <= len(thumbnail_hook(data["title"]).split()) <= 5:
+        raise ValueError("Title must provide a readable three-to-five-word thumbnail hook.")
+    if (
+        not isinstance(data["tags"], list)
+        or not data["tags"]
+        or any(not isinstance(tag, str) or not tag.strip() for tag in data["tags"])
+    ):
+        raise ValueError("Gemini response must include a non-empty tags list.")
+    if not isinstance(data["chapters"], list) or not data["chapters"]:
+        raise ValueError("Gemini response must include narration chapters.")
+    for chapter in data["chapters"]:
+        if not isinstance(chapter, dict) or not all(
+            isinstance(chapter.get(field), str) and chapter[field].strip()
+            for field in ("heading", "takeaway", "kpi_value", "kpi_label", "narration")
+        ):
+            raise ValueError("Each chapter must contain all required non-empty text fields.")
+    return data
+
+
+def build_seo_description(data, chapters_timed):
+    chapters = [
+        f"{int(chapter['start'] // 60):02d}:{int(chapter['start'] % 60):02d} {chapter['heading']}"
+        for chapter in chapters_timed
+    ]
+    base = data.get("description", "").strip()
+    chapter_block = "Chapters:\n" + "\n".join(chapters)
+    hashtags = " ".join(
+        "#" + re.sub(r"[^a-z0-9]", "", str(tag).lower())
+        for tag in data.get("tags", [])[:3]
+        if re.sub(r"[^a-z0-9]", "", str(tag).lower())
+    )
+    call_to_action = "Subscribe for practical, evidence-based ideas. What should we break down next?"
+    return "\n\n".join(part for part in (base, chapter_block, call_to_action, hashtags) if part)
+
+
+def validate_youtube_metadata(data, category_id, publish_iso):
+    if len(data.get("title", "")) >= 70:
+        raise ValueError("YouTube title must be under 70 characters.")
+    if not data.get("description", "").strip() or not data.get("tags"):
+        raise ValueError("YouTube description and tags are required.")
+    if not str(category_id).isdigit():
+        raise ValueError("YouTube categoryId must be numeric.")
+    publish_at = datetime.fromisoformat(publish_iso.replace("Z", "+00:00"))
+    if publish_at.tzinfo is None or publish_at.utcoffset() != timedelta(0):
+        raise ValueError("publishAt must be an explicit UTC timestamp.")
+    if publish_at <= datetime.now(timezone.utc):
+        raise ValueError("publishAt must be a future UTC timestamp.")
+
+
+def thumbnail_hook(title):
+    stop_words = {"a", "an", "and", "for", "from", "how", "the", "to", "why", "with"}
+    words = re.findall(r"[A-Za-z0-9]+", title)
+    hook = [word for word in words if word.lower() not in stop_words][:5]
+    if len(hook) < 3:
+        hook = words[:5]
+    return " ".join(hook)
+
+
+def synthesize_speech(text, voice, output_path):
+    voices = [voice, "en-US-AriaNeural" if voice != "en-US-AriaNeural" else "en-US-GuyNeural"]
+    failures = []
+    for candidate_voice in voices:
+        try:
+            def invoke_edge_tts():
+                try:
+                    return subprocess.run(
+                        ["edge-tts", "--voice", candidate_voice, "--text", text, "--write-media", output_path],
+                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                    )
+                except subprocess.CalledProcessError as error:
+                    raise RuntimeError(error.stderr or str(error)) from error
+
+            retry_call(
+                invoke_edge_tts,
+                f"edge-tts synthesis ({candidate_voice})",
+            )
+            if not os.path.isfile(output_path) or os.path.getsize(output_path) == 0:
+                raise RuntimeError("edge-tts returned an empty audio file.")
+            if media_duration(output_path) <= 0:
+                raise RuntimeError("edge-tts returned audio with no duration.")
+            return
+        except Exception as error:
+            failures.append(f"{candidate_voice}: {error}")
+            if os.path.exists(output_path):
+                os.remove(output_path)
+    raise RuntimeError("Speech synthesis failed for primary and fallback voices: " + "; ".join(failures))
 
 
 def transcribe_word_timestamps(voice_path):
@@ -247,10 +548,10 @@ def align_chapter_timings(chapters, words):
 
 
 def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration):
-    frames_dir = "/tmp/render_frames"
+    frames_dir = os.path.join(os.path.dirname(out_mp4), "render_frames")
     shutil.rmtree(frames_dir, ignore_errors=True)
     os.makedirs(frames_dir, exist_ok=True)
-    fps = 4
+    fps = 12
     total_frames = int(total_duration * fps) + 1
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -270,7 +571,9 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration)
         command += [
             "-stream_loop", "-1", "-i", bgm_path,
             "-filter_complex",
-            "[2:a]volume=0.11[bgm];[1:a][bgm]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+            "[2:a]volume=0.14[music];"
+            "[music][1:a]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=300[ducked];"
+            "[ducked][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
             "-map", "0:v", "-map", "[aout]",
         ]
     else:
@@ -301,16 +604,24 @@ def schedule_youtube_upload(
         token, scopes=token.get("scopes"),
     )
     yt = build("youtube", "v3", credentials=creds)
-    channels = yt.channels().list(part="snippet", mine=True, maxResults=50).execute()
+    channels = execute_with_retry(
+        yt.channels().list(part="snippet", mine=True, maxResults=50),
+        f"{expected_handle} upload authorization check",
+    )
     channel_ids = {item["id"] for item in channels.get("items", [])}
-    if token.get("channel_id") not in channel_ids:
+    expected_channel_id = next(
+        channel_id for channel_id, channel_spec in CHANNEL_SPECS.items()
+        if channel_spec["youtube_handle"].lower() == expected_handle.lower()
+    )
+    if token.get("channel_id") != EXPECTED_CHANNEL_IDS[expected_channel_id] or EXPECTED_CHANNEL_IDS[expected_channel_id] not in channel_ids:
         raise RuntimeError(
             f"QA-ABORT: Current YouTube authorization does not resolve to "
             f"{expected_handle}."
         )
+    validate_youtube_metadata(data, category_id, publish_iso)
     body = {
         "snippet": {
-            "title": data["title"][:98],
+            "title": data["title"],
             "description": data["description"],
             "tags": data.get("tags", [])[:15],
             "categoryId": category_id,
@@ -325,13 +636,16 @@ def schedule_youtube_upload(
     }
     media = MediaFileUpload(video_path, mimetype="video/mp4", resumable=True)
     request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
-    video_id = request.execute()["id"]
+    video_id = execute_with_retry(request, "Upload YouTube video")["id"]
     try:
         thumbnail_media = MediaFileUpload(thumbnail_path, mimetype="image/jpeg")
-        yt.thumbnails().set(videoId=video_id, media_body=thumbnail_media).execute()
+        execute_with_retry(
+            yt.thumbnails().set(videoId=video_id, media_body=thumbnail_media),
+            "Upload YouTube thumbnail",
+        )
     except Exception as thumbnail_error:
         try:
-            yt.videos().delete(id=video_id).execute()
+            execute_with_retry(yt.videos().delete(id=video_id), "Delete video after thumbnail failure")
         except Exception as cleanup_error:
             raise RuntimeError(
                 f"Thumbnail upload failed for video {video_id}; cleanup also failed: "
@@ -343,18 +657,85 @@ def schedule_youtube_upload(
     return video_id
 
 
-def create_custom_thumbnail(video_path, thumbnail_path):
-    subprocess.run([
-        "ffmpeg", "-y", "-ss", "2", "-i", video_path,
-        "-frames:v", "1",
-        "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
-        "pad=1280:720:(ow-iw)/2:(oh-ih)/2",
-        "-q:v", "2", thumbnail_path,
-    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+def create_custom_thumbnail(data, theme, channel_label, thumbnail_path):
+    html_path = f"{thumbnail_path}.html"
+    with open(html_path, "w", encoding="utf-8") as file:
+        file.write(build_thumbnail_html(thumbnail_hook(data["title"]), channel_label, theme))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 720}, device_scale_factor=1)
+        page.goto(f"file://{os.path.abspath(html_path)}")
+        page.screenshot(path=thumbnail_path, type="jpeg", quality=92)
+        browser.close()
     if not os.path.isfile(thumbnail_path) or os.path.getsize(thumbnail_path) == 0:
         raise RuntimeError("QA-ABORT: Custom thumbnail generation failed.")
     if os.path.getsize(thumbnail_path) > 2_000_000:
         raise RuntimeError("QA-ABORT: Generated thumbnail exceeds YouTube's 2 MB limit.")
+    thumbnail_stream = next(
+        (stream for stream in ffprobe_json(thumbnail_path).get("streams", []) if stream.get("codec_type") == "video"),
+        {},
+    )
+    if (
+        thumbnail_stream.get("codec_name") != "mjpeg"
+        or int(thumbnail_stream.get("width", 0)) != 1280
+        or int(thumbnail_stream.get("height", 0)) != 720
+    ):
+        raise RuntimeError("QA-ABORT: Thumbnail must be a valid 1280x720 JPEG.")
+    os.remove(html_path)
+
+
+def ensure_brand_banner(drive, brand_folder_id, channel_label, niche, theme, work_dir):
+    files = execute_with_retry(
+        drive.files().list(
+            q=f"'{brand_folder_id}' in parents and trashed=false",
+            fields="files(id,name,mimeType)",
+        ),
+        "Check Drive brand assets",
+    ).get("files", [])
+    existing_banner = next(
+        (item for item in files if "banner" in item["name"].lower() and item["mimeType"].startswith("image/")),
+        None,
+    )
+    existing_avatar = next(
+        (item for item in files if "avatar" in item["name"].lower() and item["mimeType"].startswith("image/")),
+        None,
+    )
+    if existing_banner:
+        print(f"BRAND PASS: existing banner asset {existing_banner['name']} preserved.")
+    else:
+        banner_html = os.path.join(work_dir, "brand_banner.html")
+        banner_path = os.path.join(work_dir, "brand_banner_auto_generated.png")
+        with open(banner_html, "w", encoding="utf-8") as file:
+            file.write(build_banner_html(channel_label, niche, theme))
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            page = browser.new_page(viewport={"width": 2560, "height": 1440}, device_scale_factor=1)
+            page.goto(f"file://{os.path.abspath(banner_html)}")
+            page.screenshot(path=banner_path, type="png")
+            browser.close()
+        if not os.path.isfile(banner_path) or os.path.getsize(banner_path) == 0:
+            raise RuntimeError("Brand banner generation failed.")
+        banner_stream = next(
+            (
+                stream for stream in ffprobe_json(banner_path).get("streams", [])
+                if stream.get("codec_type") == "video"
+            ),
+            {},
+        )
+        if (
+            banner_stream.get("codec_name") != "png"
+            or int(banner_stream.get("width", 0)) != 2560
+            or int(banner_stream.get("height", 0)) != 1440
+        ):
+            raise RuntimeError("Generated brand banner is not a valid 2560x1440 PNG.")
+        upload_or_update_file(
+            drive, banner_path, "brand_banner_auto_generated.png", brand_folder_id, "image/png"
+        )
+        print("BRAND PASS: generated and saved a 2560x1440 banner.")
+    if existing_avatar:
+        print(f"BRAND PASS: existing avatar asset {existing_avatar['name']} found.")
+    else:
+        print("BRAND INFO: no avatar asset found; existing Drive assets were not overwritten.")
 
 
 def media_duration(path):
@@ -389,9 +770,11 @@ def run_quality_gates(
     )
     dimensions_valid = bool(
         video_stream
+        and video_stream.get("codec_name") == "h264"
         and int(video_stream.get("width", 0)) == 1920
         and int(video_stream.get("height", 0)) == 1080
     )
+    audio_codec_valid = bool(audio_stream and audio_stream.get("codec_name") == "aac")
     decode_check = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", final_mp4, "-f", "null", "-"],
         stdout=subprocess.DEVNULL,
@@ -433,8 +816,8 @@ def run_quality_gates(
         ("clean_humanized_text", text_is_clean, "no banned AI phrases"),
         ("duration", final_duration >= min_duration, f"{final_duration:.2f}s >= {min_duration}s"),
         ("audio_video_sync", av_sync_valid, f"delta <= 3.0s ({final_duration:.2f}s vs {audio_duration:.2f}s)"),
-        ("video_integrity", no_corrupt_frames and dimensions_valid and bool(audio_stream), "valid 1080p audio/video; no decode errors"),
-        ("metadata", len(data["title"]) <= 98 and bool(data["description"]) and bool(data["tags"]) and thumbnail_valid, "valid YouTube metadata and custom thumbnail"),
+        ("video_integrity", no_corrupt_frames and dimensions_valid and audio_codec_valid, "valid 1080p H.264/AAC; no decode errors"),
+        ("metadata", len(data["title"]) < 70 and bool(data["description"]) and bool(data["tags"]) and thumbnail_valid, "under-70-character title, description, tags, and designed thumbnail"),
         ("scheduled_upload", scheduled_private_upload, "publishAt is future-dated and privacyStatus is private"),
     ]
     failed = [f"{name}: {detail}" for name, passed, detail in gates if not passed]
@@ -443,16 +826,8 @@ def run_quality_gates(
     return final_duration
 
 
-def main():
-    load_local_env()
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--channel", required=True, choices=list(CHANNEL_SPECS))
-    parser.add_argument("--test-mode", action="store_true")
-    args = parser.parse_args()
-
+def run_pipeline(args, drive, root_folder_id, run_record, work_dir):
     spec = CHANNEL_SPECS[args.channel]
-    root_folder_id = required_env("GDRIVE_ROOT_FOLDER_ID")
-    drive = get_drive_service()
     ch_folder_id = find_or_create_folder(drive, args.channel, root_folder_id)
     assert_folder_within_root(drive, ch_folder_id, root_folder_id)
     brand_id = find_or_create_folder(drive, "brand_identity", ch_folder_id)
@@ -461,49 +836,73 @@ def main():
     assert_folder_within_root(drive, brand_id, root_folder_id)
     assert_folder_within_root(drive, audio_id, root_folder_id)
     assert_folder_within_root(drive, episodes_root_id, root_folder_id)
+    ensure_brand_banner(drive, brand_id, spec["label"], spec["niche"], spec["theme"], work_dir)
 
     ledger, ledger_file_id = download_json_from_drive(
         drive, "history_ledger.json", brand_id, {"published_topics": [], "layout_index": 0}
     )
+    run_history, _ = download_json_from_drive(
+        drive, "run_history.json", root_folder_id, {"runs": []}
+    )
+    failed_topics = [
+        run.get("title", "") for run in run_history.get("runs", [])
+        if run.get("outcome") == "failure" and run.get("title")
+    ][-30:]
     layout = spec["layouts"][ledger["layout_index"] % len(spec["layouts"])]
     ledger["layout_index"] += 1
 
     ai = genai.Client(api_key=required_env("GEMINI_API_KEY"))
     word_target = "130 words (3 quick chapters)" if args.test_mode else "1350 words (6 detailed chapters)"
     data = None
-    for _ in range(4):
+    parse_error = None
+    for attempt in range(4):
         prompt = f"""You are an elite YouTube documentary scriptwriter.
 Channel Niche: {spec['niche']}
 Visual Layout Style Today: {layout}
 Previously Used Topics (STRICTLY AVOID SIMILARITY): {ledger['published_topics'][-40:]}
+Previously failed topics to avoid: {failed_topics}
 Target Length: {word_target}
 Return ONLY valid JSON with keys:
-- "title": high-CTR curiosity-driven title under 75 chars
+- "title": high-CTR curiosity-driven title under 70 chars with a 3-5 word thumbnail hook
 - "slug": lowercase-hyphenated-url-slug
 - "description": SEO-rich YouTube description with chapters
 - "tags": list of 12 search keywords
 - "chapters": list of objects with "heading", "takeaway", "kpi_value", "kpi_label", "narration"
-Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry, testament, realm, game-changer."""
-        response = ai.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-        candidate = extract_json(response.text)
-        if not is_duplicate(candidate["title"], ledger["published_topics"]):
+Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry, testament, realm, game-changer.
+Do not return markdown fences or commentary. All JSON strings must be properly escaped."""
+        if attempt:
+            prompt += "\nThe prior response was malformed or unusable. Return corrected strict JSON."
+        response = retry_call(
+            lambda: ai.models.generate_content(model="gemini-2.5-flash", contents=prompt),
+            "Gemini script generation",
+        )
+        try:
+            candidate = validate_script_data(extract_json(response.text or ""))
+        except (ValueError, TypeError, json.JSONDecodeError) as error:
+            parse_error = error
+            print(f"FALLBACK: Gemini returned malformed JSON; retrying with strict JSON instructions.")
+            continue
+        parse_error = None
+        if not is_duplicate(candidate["title"], ledger["published_topics"] + failed_topics):
             data = candidate
             break
     if not data:
+        if parse_error:
+            raise RuntimeError(
+                f"QA-ABORT: Gemini failed to return valid script JSON after fallback attempts: {parse_error}"
+            ) from parse_error
         raise RuntimeError("QA-ABORT: Could not generate a unique non-duplicate topic.")
+    run_record["title"] = data["title"]
 
     for chapter in data["chapters"]:
         chapter["narration"] = clean_ai_cliches(chapter["narration"])
 
-    os.makedirs("/tmp/work", exist_ok=True)
     chapters_timed = []
     part_files = []
     cursor = 0.0
     for index, chapter in enumerate(data["chapters"]):
-        part_mp3 = f"/tmp/work/part_{index}.mp3"
-        subprocess.run([
-            "edge-tts", "--voice", spec["voice"], "--text", chapter["narration"], "--write-media", part_mp3
-        ], check=True)
+        part_mp3 = os.path.join(work_dir, f"part_{index}.mp3")
+        synthesize_speech(chapter["narration"], spec["voice"], part_mp3)
         duration = media_duration(part_mp3)
         chapters_timed.append({
             "heading": chapter["heading"],
@@ -517,34 +916,36 @@ Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry
         cursor += duration
         part_files.append(part_mp3)
 
-    concat_list = "/tmp/work/concat.txt"
+    concat_list = os.path.join(work_dir, "concat.txt")
     with open(concat_list, "w") as file:
         for part in part_files:
             file.write(f"file '{part}'\n")
-    voice_wav = "/tmp/work/02_voice_master.wav"
+    voice_wav = os.path.join(work_dir, "02_voice_master.wav")
     subprocess.run([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c:a", "pcm_s16le", voice_wav
     ], check=True)
     audio_duration = media_duration(voice_wav)
     whisper_words = transcribe_word_timestamps(voice_wav)
-    whisper_local = "/tmp/work/03_whisper_timestamps.json"
+    whisper_local = os.path.join(work_dir, "03_whisper_timestamps.json")
     with open(whisper_local, "w") as file:
         json.dump({"words": whisper_words}, file, indent=2)
     chapters_timed = align_chapter_timings(chapters_timed, whisper_words)
 
-    bgm_files = drive.files().list(
+    bgm_files = execute_with_retry(drive.files().list(
         q=f"'{audio_id}' in parents and trashed=false", fields="files(id, name)"
-    ).execute().get("files", [])
+    ), "List Drive background music").get("files", [])
     bgm_local = None
     if bgm_files:
         chosen_bgm = random.choice(bgm_files)
-        bgm_local = "/tmp/work/bgm_track.audio"
+        bgm_local = os.path.join(work_dir, "bgm_track.audio")
         with open(bgm_local, "wb") as file:
             file.write(download_bytes(drive, chosen_bgm["id"]))
 
-    html_path = "/tmp/work/04_motion_scene.html"
+    html_path = os.path.join(work_dir, "04_motion_scene.html")
     with open(html_path, "w") as file:
-        file.write(build_motion_html(data, chapters_timed, spec["theme"], layout, spec["label"]))
+        file.write(
+            build_motion_html(data, chapters_timed, spec["theme"], layout, spec["label"], whisper_words)
+        )
 
     now_ist = datetime.now(IST)
     date_prefix = now_ist.strftime("%Y-%m-%d_%H-%M")
@@ -553,10 +954,10 @@ Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry
     ep_drive_id = find_or_create_folder(drive, ep_folder_name, episodes_root_id)
     assert_folder_within_root(drive, ep_drive_id, root_folder_id)
     folder_lock_verified = True
-    final_mp4 = f"/tmp/work/05_FINAL_1080P_{now_ist.strftime('%Y-%m-%d')}.mp4"
+    final_mp4 = os.path.join(work_dir, f"05_FINAL_1080P_{now_ist.strftime('%Y-%m-%d')}.mp4")
     render_1080p_video(html_path, voice_wav, bgm_local, final_mp4, cursor)
-    thumbnail_local = "/tmp/work/thumbnail.jpg"
-    create_custom_thumbnail(final_mp4, thumbnail_local)
+    thumbnail_local = os.path.join(work_dir, "thumbnail.jpg")
+    create_custom_thumbnail(data, spec["theme"], spec["label"], thumbnail_local)
     schedule_now_ist = datetime.now(IST)
     sched_dt = schedule_now_ist.replace(
         hour=spec["schedule_hour_ist"], minute=spec["schedule_min_ist"],
@@ -565,27 +966,19 @@ Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry
     if sched_dt <= schedule_now_ist + timedelta(minutes=30):
         sched_dt += timedelta(days=1)
     publish_iso = sched_dt.astimezone(pytz.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    data["description"] = build_seo_description(data, chapters_timed)
+    validate_youtube_metadata(data, spec["category_id"], publish_iso)
     final_duration = run_quality_gates(
         data, chapters_timed, html_path, voice_wav, final_mp4, args.test_mode,
         folder_lock_verified, audio_duration, thumbnail_local, publish_iso,
     )
+    run_record["qa_score"] = 100
+    run_record["duration_seconds"] = round(final_duration, 2)
 
-    yt_video_id = schedule_youtube_upload(
-        spec["yt_secret_env"], spec["youtube_handle"], final_mp4,
-        thumbnail_local, data, spec["category_id"], publish_iso,
-    )
-
-    script_local = "/tmp/work/01_script_humanized.json"
-    sync_local = "/tmp/work/03_whisper_timestamps.json"
-    trace_local = "/tmp/work/06_execution_trace.log"
+    script_local = os.path.join(work_dir, "01_script_humanized.json")
+    sync_local = os.path.join(work_dir, "03_whisper_timestamps.json")
     with open(script_local, "w") as file:
         json.dump(data, file, indent=2)
-    with open(trace_local, "w") as file:
-        file.write(
-            f"RUN_IST: {now_ist.isoformat()}\nCHANNEL: {args.channel}\nLAYOUT: {layout}\n"
-            f"DURATION: {final_duration:.2f}s\nQA_STATUS: PASSED_ALL_7_GATES\n"
-            f"SCHEDULED_IST: {sched_dt.isoformat()}\nYT_ID: {yt_video_id}\n"
-        )
 
     upload_or_update_file(drive, script_local, "01_script_humanized.json", ep_drive_id, "application/json")
     upload_or_update_file(drive, voice_wav, "02_voice_master.wav", ep_drive_id, "audio/wav")
@@ -593,10 +986,22 @@ Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry
     upload_or_update_file(drive, html_path, "04_motion_scene.html", ep_drive_id, "text/html")
     upload_or_update_file(drive, final_mp4, os.path.basename(final_mp4), ep_drive_id, "video/mp4")
     upload_or_update_file(drive, thumbnail_local, "thumbnail.jpg", ep_drive_id, "image/jpeg")
+
+    yt_video_id = schedule_youtube_upload(
+        spec["yt_secret_env"], spec["youtube_handle"], final_mp4,
+        thumbnail_local, data, spec["category_id"], publish_iso,
+    )
+    trace_local = os.path.join(work_dir, "06_execution_trace.log")
+    with open(trace_local, "w") as file:
+        file.write(
+            f"RUN_IST: {now_ist.isoformat()}\nCHANNEL: {args.channel}\nLAYOUT: {layout}\n"
+            f"DURATION: {final_duration:.2f}s\nQA_STATUS: PASSED_ALL_7_GATES\n"
+            f"SCHEDULED_IST: {sched_dt.isoformat()}\nYT_ID: {yt_video_id}\n"
+        )
     upload_or_update_file(drive, trace_local, "06_execution_trace.log", ep_drive_id, "text/plain")
 
     ledger["published_topics"].append(data["title"])
-    ledger_local = "/tmp/work/history_ledger.json"
+    ledger_local = os.path.join(work_dir, "history_ledger.json")
     with open(ledger_local, "w") as file:
         json.dump(ledger, file, indent=2)
     upload_or_update_file(
@@ -605,9 +1010,12 @@ Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry
     )
 
     csv_query = f"name='production_audit_log.csv' and '{ch_folder_id}' in parents and trashed=false"
-    csv_results = drive.files().list(q=csv_query, fields="files(id)").execute().get("files", [])
+    csv_results = execute_with_retry(
+        drive.files().list(q=csv_query, fields="files(id)"),
+        "Find channel production audit",
+    ).get("files", [])
     csv_id = csv_results[0]["id"] if csv_results else None
-    csv_local = "/tmp/work/production_audit_log.csv"
+    csv_local = os.path.join(work_dir, "production_audit_log.csv")
     if csv_id:
         with open(csv_local, "wb") as file:
             file.write(download_bytes(drive, csv_id))
@@ -632,6 +1040,122 @@ Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry
         f"SUCCESS: {ep_folder_name} archived to Drive "
         f"& scheduled on YouTube (ID: {yt_video_id})"
     )
+
+
+def _safe_failure_message(error):
+    message = f"{type(error).__name__}: {error}"
+    for name in (
+        "GEMINI_API_KEY",
+        "GDRIVE_ROOT_FOLDER_ID",
+        "GDRIVE_SERVICE_ACCOUNT_JSON",
+        "YT_TOKEN_TECH_AI",
+        "YT_TOKEN_PSYCH_MINDSET",
+    ):
+        secret = os.environ.get(name, "")
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
+    return message[:2000]
+
+
+def persist_run_record(record, drive, root_folder_id, work_dir):
+    local_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_history.json")
+    local_history = {"runs": []}
+    if os.path.isfile(local_path):
+        with open(local_path, encoding="utf-8") as file:
+            local_history = json.load(file)
+    local_history.setdefault("runs", []).append(record)
+    local_history["runs"] = local_history["runs"][-1000:]
+    staged_history = os.path.join(work_dir, "run_history.json")
+    with open(staged_history, "w", encoding="utf-8") as file:
+        json.dump(local_history, file, indent=2)
+    os.replace(staged_history, local_path)
+
+    if drive is None or not root_folder_id:
+        return
+    remote_history, history_file_id = download_json_from_drive(
+        drive, "run_history.json", root_folder_id, {"runs": []}
+    )
+    remote_history.setdefault("runs", []).append(record)
+    remote_history["runs"] = remote_history["runs"][-1000:]
+    with open(staged_history, "w", encoding="utf-8") as file:
+        json.dump(remote_history, file, indent=2)
+    upload_or_update_file(
+        drive, staged_history, "run_history.json", root_folder_id,
+        "application/json", history_file_id,
+    )
+
+    audit_query = (
+        "name='run_history.csv' and "
+        f"'{root_folder_id}' in parents and trashed=false"
+    )
+    audit_results = execute_with_retry(
+        drive.files().list(q=audit_query, fields="files(id)"),
+        "Find Drive run-history audit",
+    ).get("files", [])
+    audit_file_id = audit_results[0]["id"] if audit_results else None
+    audit_path = os.path.join(work_dir, "run_history.csv")
+    if audit_file_id:
+        with open(audit_path, "wb") as file:
+            file.write(download_bytes(drive, audit_file_id))
+    else:
+        with open(audit_path, "w", newline="", encoding="utf-8") as file:
+            csv.writer(file).writerow([
+                "started_at_utc", "channel", "outcome", "title",
+                "root_cause", "duration_seconds", "qa_score",
+            ])
+    with open(audit_path, "a", newline="", encoding="utf-8") as file:
+        csv.writer(file).writerow([
+            record["started_at_utc"], record["channel"], record["outcome"],
+            record.get("title", ""), record.get("root_cause", ""),
+            record["duration_seconds"], record["qa_score"],
+        ])
+    upload_or_update_file(
+        drive, audit_path, "run_history.csv", root_folder_id,
+        "text/csv", audit_file_id,
+    )
+
+
+def main():
+    load_local_env()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--channel", required=True, choices=list(CHANNEL_SPECS))
+    parser.add_argument("--test-mode", action="store_true")
+    args = parser.parse_args()
+
+    started = time.monotonic()
+    run_record = {
+        "started_at_utc": datetime.now(timezone.utc).isoformat(),
+        "channel": args.channel,
+        "outcome": "failure",
+        "root_cause": None,
+        "duration_seconds": 0,
+        "qa_score": 0,
+        "title": "",
+    }
+    work_dir = tempfile.mkdtemp(prefix="utube-studio-")
+    drive = None
+    root_folder_id = os.environ.get("GDRIVE_ROOT_FOLDER_ID", "").strip()
+    try:
+        drive, root_folder_id = preflight()
+        run_pipeline(args, drive, root_folder_id, run_record, work_dir)
+        run_record["outcome"] = "success"
+    except Exception as error:
+        if isinstance(error, PreflightError):
+            drive = error.drive
+            root_folder_id = error.root_folder_id
+        run_record["root_cause"] = _safe_failure_message(error)
+        raise
+    finally:
+        run_record["duration_seconds"] = round(time.monotonic() - started, 2)
+        try:
+            persist_run_record(run_record, drive, root_folder_id, work_dir)
+        except Exception as ledger_error:
+            if run_record["outcome"] == "failure":
+                print(f"RUN HISTORY WARNING: could not persist outcome: {_safe_failure_message(ledger_error)}")
+            else:
+                raise
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

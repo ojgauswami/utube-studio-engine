@@ -6,3 +6,4 @@ service_account.json
 __pycache__/
 *.py[cod]
 *.tmp
+run_history.json
