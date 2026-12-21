@@ -49,6 +49,37 @@ class EnginePreflightTests(unittest.TestCase):
         validate_drive.assert_called_once_with(drive, root)
         self.assertEqual(validate_youtube.call_count, 2)
 
+    def test_grounded_gemini_config_requests_google_search(self):
+        config = engine.grounded_generation_config()
+
+        self.assertEqual(len(config.tools), 1)
+        self.assertIsNotNone(config.tools[0].google_search)
+
+    def test_grounding_requires_two_unique_web_sources(self):
+        response = SimpleNamespace(candidates=[SimpleNamespace(
+            grounding_metadata=SimpleNamespace(grounding_chunks=[
+                SimpleNamespace(web=SimpleNamespace(
+                    title="Source one", uri="https://example.com/one"
+                )),
+                SimpleNamespace(web=SimpleNamespace(
+                    title="Duplicate", uri="https://example.com/one"
+                )),
+                SimpleNamespace(web=SimpleNamespace(
+                    title="Source two", uri="https://example.com/two"
+                )),
+            ])
+        )])
+
+        self.assertEqual(
+            engine.extract_grounding_sources(response),
+            [
+                {"title": "Source one", "url": "https://example.com/one"},
+                {"title": "Source two", "url": "https://example.com/two"},
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            engine.extract_grounding_sources(SimpleNamespace(candidates=[]))
+
     def test_preflight_rejects_drive_alias_before_network_calls(self):
         token = json.dumps({"refresh_token": "placeholder"})
         env = {
@@ -270,6 +301,78 @@ class EnginePreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly 2 chapters"):
             engine.validate_script_data(data, expected_chapters=2)
 
+    def test_script_validation_rejects_unverified_specific_numbers(self):
+        data = {
+            "title": "How a Pull Request Broke the System",
+            "slug": "pull-request-broke-system",
+            "description": "A grounded explanation.",
+            "tags": ["software"],
+            "chapters": [{
+                "heading": "The failure",
+                "takeaway": "A missing await caused a leak.",
+                "kpi_value": "1.8 GB",
+                "kpi_label": "Heap usage",
+                "narration": "The change used PR 142.",
+            }],
+        }
+
+        with self.assertRaisesRegex(ValueError, "unverified exact number"):
+            engine.validate_script_data(data)
+
+    def test_script_validation_allows_groundable_versioned_product_names(self):
+        data = {
+            "title": "Why GPT-4 Changes Systems",
+            "slug": "why-gpt4-changes-systems",
+            "description": "A sourced explanation of GPT-4.",
+            "tags": ["AI"],
+            "chapters": [{
+                "heading": "Model versions",
+                "takeaway": "Version names need precise context.",
+                "kpi_value": "",
+                "kpi_label": "",
+                "narration": "The sources describe GPT-4 in context.",
+            }],
+        }
+
+        self.assertIs(engine.validate_script_data(data), data)
+
+    def test_script_validation_rejects_cliches_instead_of_deleting_words(self):
+        data = {
+            "title": "The Hidden Pattern Behind Better Systems",
+            "slug": "hidden-pattern-better-systems",
+            "description": "A grounded explanation.",
+            "tags": ["software"],
+            "chapters": [{
+                "heading": "Look closer",
+                "takeaway": "The detail changes the result.",
+                "kpi_value": "",
+                "kpi_label": "",
+                "narration": "Let's delve into the reason.",
+            }],
+        }
+
+        with self.assertRaisesRegex(ValueError, "canned AI phrase"):
+            engine.validate_script_data(data)
+
+    def test_description_replaces_model_chapters_with_one_timed_chapter_list(self):
+        data = {
+            "description": (
+                "A researched overview.\n\nChapters:\n"
+                "00:00 - The invented time\n00:15 - Another invented time\n\n"
+                "Subscribe for more."
+            ),
+            "tags": ["software"],
+            "sources": [{"title": "Official reference", "url": "https://example.com/docs"}],
+        }
+        description = engine.build_seo_description(data, [{
+            "start": 0.0, "heading": "Verified opening",
+        }])
+
+        self.assertEqual(description.count("Chapters:"), 1)
+        self.assertIn("00:00 Verified opening", description)
+        self.assertNotIn("The invented time", description)
+        self.assertIn("https://example.com/docs", description)
+
     def test_bgm_rotation_skips_tracks_used_in_recent_runs(self):
         tracks = [{"name": "tech_drive.mp3"}, {"name": "soft_lofi.mp3"}]
         history = [
@@ -318,6 +421,39 @@ class EnginePreflightTests(unittest.TestCase):
         self.assertIn('Math.floor((t-active.start)/4.5)', html)
         self.assertIn("const WORDS", html)
         self.assertIn("layout-kinetic_hook", html)
+        self.assertIn("${heading}", html)
+        self.assertIn("${takeaway}", html)
+        self.assertNotIn("THE REAL", html)
+        self.assertNotIn("REMEMBER", html)
+
+    def test_episode_narration_is_one_neutral_continuous_tts_call(self):
+        chapters = [
+            {"narration": "First part."},
+            {"narration": "Second part."},
+        ]
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(
+                engine, "synthesize_speech", return_value="en-US-AndrewNeural"
+            ) as synthesize,
+            mock.patch.object(engine.subprocess, "run") as run,
+            mock.patch.object(engine, "media_duration", return_value=2.0),
+        ):
+            output_path = os.path.join(directory, "voice.wav")
+            actual_voice = engine.synthesize_episode_narration(
+                chapters, "en-US-AndrewNeural", output_path, directory
+            )
+
+        synthesize.assert_called_once_with(
+            "First part.\n\nSecond part.",
+            "en-US-AndrewNeural",
+            os.path.join(directory, "episode_narration.mp3"),
+            rate="+0%",
+            pitch="+0Hz",
+        )
+        self.assertIn("-ar", run.call_args.args[0])
+        self.assertIn("48000", run.call_args.args[0])
+        self.assertEqual(actual_voice, "en-US-AndrewNeural")
 
     def test_thumbnail_layouts_have_distinct_design_markers(self):
         theme = {"bg": "#101010", "accent": "#00ffcc", "text": "#ffffff"}
@@ -330,6 +466,18 @@ class EnginePreflightTests(unittest.TestCase):
         self.assertIn("BEFORE", variants["split_before_after"])
         self.assertIn("VS", variants["versus"])
         self.assertIn("42%", variants["dark_stat"])
+
+    def test_dark_stat_thumbnail_falls_back_when_no_verified_metric_exists(self):
+        chapters = [{"kpi_value": "", "heading": "A useful shift"}]
+
+        self.assertEqual(
+            engine.episode_thumbnail_layout("dark_stat", chapters),
+            "giant_contrast",
+        )
+        self.assertEqual(
+            engine.episode_thumbnail_layout("dark_stat", [{"kpi_value": "42%"}]),
+            "dark_stat",
+        )
 
 
 class EngineOutputTests(unittest.TestCase):
@@ -441,6 +589,72 @@ class EngineOutputTests(unittest.TestCase):
         self.assertEqual(body["status"]["privacyStatus"], "private")
         self.assertNotIn("publishAt", body["status"])
         youtube.videos.return_value.update.assert_not_called()
+
+    def test_quality_gate_requires_grounded_sources_and_48khz_stereo_aac(self):
+        future = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for sample_rate, frame_rate, expected_failure in (
+            ("48000", "24/1", False),
+            ("96000", "24/1", True),
+            ("48000", "12/1", True),
+        ):
+            with self.subTest(sample_rate=sample_rate, frame_rate=frame_rate), tempfile.TemporaryDirectory() as directory:
+                thumbnail = os.path.join(directory, "thumbnail.jpg")
+                with open(thumbnail, "wb") as file:
+                    file.write(b"thumbnail")
+                video_probe = {
+                    "streams": [
+                        {
+                            "codec_type": "video", "codec_name": "h264",
+                            "width": 1920, "height": 1080,
+                            "avg_frame_rate": frame_rate,
+                        },
+                        {
+                            "codec_type": "audio", "codec_name": "aac",
+                            "sample_rate": sample_rate, "channels": 2,
+                        },
+                    ],
+                }
+                thumbnail_probe = {"streams": [{
+                    "codec_type": "video", "codec_name": "mjpeg",
+                    "width": 1280, "height": 720,
+                }]}
+                data = {
+                    "title": "A Better Systems Explanation",
+                    "description": "A researched description.",
+                    "tags": ["systems"],
+                    "sources": [
+                        {"title": "Source one", "url": "https://example.com/one"},
+                        {"title": "Source two", "url": "https://example.com/two"},
+                    ],
+                    "chapters": [{"narration": "A clear explanation."}],
+                }
+                with (
+                    mock.patch.object(engine, "media_duration", return_value=30.0),
+                    mock.patch.object(
+                        engine, "ffprobe_json",
+                        side_effect=[video_probe, thumbnail_probe],
+                    ),
+                    mock.patch.object(
+                        engine.subprocess, "run",
+                        return_value=SimpleNamespace(returncode=0, stderr=""),
+                    ),
+                ):
+                    if expected_failure:
+                        with self.assertRaisesRegex(RuntimeError, "video_integrity"):
+                            engine.run_quality_gates(
+                                data, [{"start": 0.0, "end": 30.0}], "scene.html",
+                                "voice.wav", "video.mp4", True, True, 30.0,
+                                thumbnail, future,
+                            )
+                    else:
+                        self.assertEqual(
+                            engine.run_quality_gates(
+                                data, [{"start": 0.0, "end": 30.0}], "scene.html",
+                                "voice.wav", "video.mp4", True, True, 30.0,
+                                thumbnail, future,
+                            ),
+                            30.0,
+                        )
 
     def test_video_is_scheduled_only_after_custom_thumbnail_succeeds(self):
         token = {

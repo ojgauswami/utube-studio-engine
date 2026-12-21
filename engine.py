@@ -18,6 +18,7 @@ from urllib.request import Request as URLRequest, urlopen
 from datetime import datetime, timedelta, timezone
 
 import pytz
+from google.genai import types
 from google.auth.transport.requests import Request
 from faster_whisper import WhisperModel
 from google import genai
@@ -35,6 +36,11 @@ BANNED_AI_WORDS = [
     "delve", "tapestry", "testament", "game-changer", "game changer",
     "realm", "unlock the power", "in conclusion", "fast-paced world", "ever-evolving",
 ]
+VERSIONED_PRODUCT_NAME = re.compile(
+    r"\b(?:GPT|Gemini|Claude|Python|Node(?:\.js)?|OAuth|USB|Wi-?Fi|HTTP)[ -]?"
+    r"\d+(?:\.\d+)*(?:[a-z])?\b|\b\dG\b",
+    re.IGNORECASE,
+)
 CHANNEL_SPECS = {
     "01_TECH_AI_CHANNEL": {
         "label": "TECH & AI WORKFLOWS",
@@ -61,40 +67,39 @@ CHANNEL_SPECS = {
         "category_id": "27",
     },
 }
+NARRATION_FALLBACKS = {
+    "en-US-AndrewNeural": "en-US-GuyNeural",
+    "en-US-BrianNeural": "en-US-SteffanNeural",
+}
 styles_catalog = {
     "01_TECH_AI_CHANNEL": [
         {
             "style_id": "deep_dive_breakdown", "name": "Deep-Dive Breakdown",
             "hook_formula": "hidden-system-reveal", "pacing_id": "layered-investigation",
-            "voice": "en-US-AndrewNeural", "rate": "-4%", "pitch": "-2Hz",
             "chapter_count": 6, "mood": "tech", "thumbnail_layout": "giant_contrast",
             "direction": "Unpack the system layer by layer; explain why each mechanism matters.",
         },
         {
             "style_id": "brutal_myth_bust", "name": "Brutal Myth-Bust",
             "hook_formula": "popular-belief-collision", "pacing_id": "claim-proof-reversal",
-            "voice": "en-US-GuyNeural", "rate": "+2%", "pitch": "-4Hz",
             "chapter_count": 5, "mood": "tense", "thumbnail_layout": "versus",
             "direction": "State the popular claim, test the evidence, then deliver a precise reversal.",
         },
         {
             "style_id": "rapid_fire_tool_battle", "name": "Rapid-Fire Tool Battle",
             "hook_formula": "head-to-head-challenge", "pacing_id": "rapid-comparison",
-            "voice": "en-US-ChristopherNeural", "rate": "+8%", "pitch": "+1Hz",
             "chapter_count": 4, "mood": "tech", "thumbnail_layout": "split_before_after",
             "direction": "Use brisk head-to-head rounds, concrete criteria, and a decisive winner.",
         },
         {
             "style_id": "case_study_autopsy", "name": "Case-Study Autopsy",
             "hook_formula": "failure-scene-open", "pacing_id": "chronological-autopsy",
-            "voice": "en-US-RogerNeural", "rate": "-2%", "pitch": "-5Hz",
             "chapter_count": 6, "mood": "cinematic", "thumbnail_layout": "dark_stat",
             "direction": "Open at the outcome, reconstruct the timeline, and identify the pivotal decision.",
         },
         {
             "style_id": "future_shock_prediction", "name": "Future Shock Prediction",
             "hook_formula": "near-future-consequence", "pacing_id": "escalating-forecast",
-            "voice": "en-US-EricNeural", "rate": "+1%", "pitch": "-1Hz",
             "chapter_count": 5, "mood": "cinematic", "thumbnail_layout": "giant_contrast",
             "direction": "Start with a near-future consequence, show the signals, and mark uncertainty honestly.",
         },
@@ -103,35 +108,30 @@ styles_catalog = {
         {
             "style_id": "dark_psychology_pattern", "name": "Dark Psychology Pattern",
             "hook_formula": "unseen-social-pattern", "pacing_id": "slow-reveal",
-            "voice": "en-US-BrianNeural", "rate": "-5%", "pitch": "-4Hz",
             "chapter_count": 6, "mood": "tense", "thumbnail_layout": "dark_stat",
             "direction": "Reveal a recognizable psychological pattern carefully, without diagnosing viewers.",
         },
         {
             "style_id": "stoic_mindset_shift", "name": "Stoic/Mindset Shift",
             "hook_formula": "control-versus-noise", "pacing_id": "reflective-turn",
-            "voice": "en-US-AndrewNeural", "rate": "-3%", "pitch": "-2Hz",
             "chapter_count": 5, "mood": "lofi", "thumbnail_layout": "giant_contrast",
             "direction": "Frame a practical dilemma, distinguish control from noise, and end with one action.",
         },
         {
             "style_id": "hidden_bias_story", "name": "Hidden Bias Story",
             "hook_formula": "everyday-choice-twist", "pacing_id": "story-reveal",
-            "voice": "en-US-JennyNeural", "rate": "+1%", "pitch": "+2Hz",
             "chapter_count": 4, "mood": "cinematic", "thumbnail_layout": "split_before_after",
             "direction": "Tell a grounded everyday story whose decision exposes a cognitive bias.",
         },
         {
             "style_id": "micro_experiment_breakdown", "name": "Micro-Experiment Breakdown",
             "hook_formula": "try-this-test", "pacing_id": "question-test-result",
-            "voice": "en-US-AvaNeural", "rate": "+5%", "pitch": "+1Hz",
             "chapter_count": 4, "mood": "lofi", "thumbnail_layout": "versus",
             "direction": "Offer a safe, low-stakes self-observation experiment and explain its limits.",
         },
         {
             "style_id": "cold_truth_monologue", "name": "Cold Truth Monologue",
             "hook_formula": "uncomfortable-truth", "pacing_id": "measured-monologue",
-            "voice": "en-US-SteffanNeural", "rate": "-2%", "pitch": "-3Hz",
             "chapter_count": 5, "mood": "tense", "thumbnail_layout": "giant_contrast",
             "direction": "Deliver a compassionate but candid monologue, grounded in evidence rather than shame.",
         },
@@ -143,6 +143,7 @@ EXPECTED_CHANNEL_IDS = {
 }
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+RENDER_FPS = 24
 REQUIRED_YOUTUBE_SCOPES = {
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.force-ssl",
@@ -623,7 +624,7 @@ def choose_bgm_track(files, mood, history):
     recent_tracks = {
         item.get("bgm_file")
         for item in history[-3:]
-        if item.get("bgm_file") and item.get("bgm_file") != "ambient_synth"
+        if item.get("bgm_file")
     }
     unused = [item for item in files if item.get("name") not in recent_tracks]
     if not unused:
@@ -639,24 +640,6 @@ def choose_bgm_track(files, mood, history):
         if any(tag in item.get("name", "").lower() for tag in mood_tags.get(mood, {mood}))
     ]
     return random.choice(preferred or unused)
-
-
-def synthesize_ambient_bed(output_path, duration):
-    try:
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-f", "lavfi", "-i",
-                f"anoisesrc=color=pink:amplitude=0.012:duration={max(duration, 1):.2f}",
-                "-af",
-                f"lowpass=f=420,afade=t=out:st={max(duration - 1, 0):.2f}:d=1",
-                "-c:a", "libmp3lame", "-b:a", "96k", output_path,
-            ],
-            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-        )
-        return output_path
-    except (OSError, subprocess.CalledProcessError) as error:
-        print(f"BGM WARN: ambient bed unavailable; using clean narration-only audio ({error}).")
-        return None
 
 
 def fetch_stock_clip(query, output_dir):
@@ -748,18 +731,16 @@ def build_chapter_layout_plan(chapters, style):
     return [selected[index] if index < len(selected) else layout_cycle[(index + offset) % len(layout_cycle)] for index in range(count)]
 
 
-def clean_ai_cliches(text):
-    cleaned = text
-    for bad in BANNED_AI_WORDS:
-        cleaned = re.sub(re.escape(bad), "", cleaned, flags=re.IGNORECASE)
-    return re.sub(r"\s{2,}", " ", cleaned).strip()
-
-
 def extract_json(raw):
     text = raw.strip()
     text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s*```$", "", text)
     return json.loads(text)
+
+
+def has_unverified_numeric_claim(text):
+    remaining = VERSIONED_PRODUCT_NAME.sub("", text)
+    return any(character.isdigit() for character in remaining)
 
 
 def validate_script_data(data, expected_chapters=None):
@@ -787,13 +768,82 @@ def validate_script_data(data, expected_chapters=None):
         raise ValueError("Gemini response must include narration chapters.")
     if expected_chapters is not None and len(data["chapters"]) != expected_chapters:
         raise ValueError(f"Gemini response must contain exactly {expected_chapters} chapters.")
+    if any(
+        has_unverified_numeric_claim(data[field])
+        for field in ("title", "description")
+    ):
+        raise ValueError("Script title and description cannot contain unverified numeric claims.")
     for chapter in data["chapters"]:
         if not isinstance(chapter, dict) or not all(
             isinstance(chapter.get(field), str) and chapter[field].strip()
-            for field in ("heading", "takeaway", "kpi_value", "kpi_label", "narration")
+            for field in ("heading", "takeaway", "narration")
         ):
-            raise ValueError("Each chapter must contain all required non-empty text fields.")
+            raise ValueError("Each chapter must contain non-empty heading, takeaway, and narration text.")
+        if any(
+            not isinstance(chapter.get(field, ""), str)
+            for field in ("kpi_value", "kpi_label")
+        ):
+            raise ValueError("Chapter KPI fields must be strings; leave them empty without verified data.")
+        if any(
+            has_unverified_numeric_claim(chapter.get(field, ""))
+            for field in ("heading", "takeaway", "narration", "kpi_value", "kpi_label")
+        ):
+            raise ValueError(
+                "Script contains an unverified exact number, date, ID, or metric; "
+                "remove it rather than inventing evidence."
+            )
+        chapter_text = " ".join(
+            chapter.get(field, "")
+            for field in ("heading", "takeaway", "narration")
+        )
+        if any(re.search(re.escape(banned), chapter_text, re.IGNORECASE) for banned in BANNED_AI_WORDS):
+            raise ValueError("Script contains a canned AI phrase; regenerate it instead of deleting words.")
     return data
+
+
+def extract_grounding_sources(response):
+    sources = []
+    seen_urls = set()
+    for candidate in getattr(response, "candidates", None) or []:
+        metadata = getattr(candidate, "grounding_metadata", None)
+        for chunk in getattr(metadata, "grounding_chunks", None) or []:
+            web = getattr(chunk, "web", None)
+            url = getattr(web, "uri", None)
+            if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+                continue
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            sources.append({
+                "title": getattr(web, "title", None) or url,
+                "url": url,
+            })
+    if len(sources) < 2:
+        raise ValueError("Gemini did not return at least two Google Search source citations.")
+    return sources
+
+
+def grounded_generation_config():
+    return types.GenerateContentConfig(
+        tools=[types.Tool(google_search=types.GoogleSearch())],
+    )
+
+
+def strip_generated_chapter_list(description):
+    lines = description.splitlines()
+    cleaned = []
+    index = 0
+    while index < len(lines):
+        if re.match(r"^\s*chapters?\s*:\s*$", lines[index], re.IGNORECASE):
+            index += 1
+            while index < len(lines) and re.match(
+                r"^\s*\d{1,2}:\d{2}\s*(?:[-\u2013\u2014]\s*)?.*$", lines[index]
+            ):
+                index += 1
+            continue
+        cleaned.append(lines[index])
+        index += 1
+    return "\n".join(cleaned).strip()
 
 
 def build_seo_description(data, chapters_timed):
@@ -801,7 +851,7 @@ def build_seo_description(data, chapters_timed):
         f"{int(chapter['start'] // 60):02d}:{int(chapter['start'] % 60):02d} {chapter['heading']}"
         for chapter in chapters_timed
     ]
-    base = data.get("description", "").strip()
+    base = strip_generated_chapter_list(data.get("description", "").strip())
     chapter_block = "Chapters:\n" + "\n".join(chapters)
     hashtags = " ".join(
         "#" + re.sub(r"[^a-z0-9]", "", str(tag).lower())
@@ -809,7 +859,15 @@ def build_seo_description(data, chapters_timed):
         if re.sub(r"[^a-z0-9]", "", str(tag).lower())
     )
     call_to_action = "Subscribe for practical, evidence-based ideas. What should we break down next?"
-    return "\n\n".join(part for part in (base, chapter_block, call_to_action, hashtags) if part)
+    sources = data.get("sources", [])
+    source_block = "Sources:\n" + "\n".join(
+        f"{source['title']} - {source['url']}"
+        for source in sources
+        if source.get("title") and source.get("url")
+    )
+    return "\n\n".join(
+        part for part in (base, chapter_block, call_to_action, hashtags, source_block) if part
+    )
 
 
 def validate_youtube_metadata(data, category_id, publish_iso):
@@ -835,8 +893,17 @@ def thumbnail_hook(title):
     return " ".join(hook)
 
 
+def episode_thumbnail_layout(preferred_layout, chapters):
+    if preferred_layout == "dark_stat" and not (
+        chapters and chapters[0].get("kpi_value", "").strip()
+    ):
+        return "giant_contrast"
+    return preferred_layout
+
+
 def synthesize_speech(text, voice, output_path, rate="+0%", pitch="+0Hz"):
-    voices = [voice, "en-US-AriaNeural" if voice != "en-US-AriaNeural" else "en-US-GuyNeural"]
+    fallback_voice = NARRATION_FALLBACKS.get(voice, "en-US-GuyNeural")
+    voices = [voice, fallback_voice]
     failures = []
     for candidate_voice in voices:
         try:
@@ -861,12 +928,30 @@ def synthesize_speech(text, voice, output_path, rate="+0%", pitch="+0Hz"):
                 raise RuntimeError("edge-tts returned an empty audio file.")
             if media_duration(output_path) <= 0:
                 raise RuntimeError("edge-tts returned audio with no duration.")
-            return
+            return candidate_voice
         except Exception as error:
             failures.append(f"{candidate_voice}: {error}")
             if os.path.exists(output_path):
                 os.remove(output_path)
     raise RuntimeError("Speech synthesis failed for primary and fallback voices: " + "; ".join(failures))
+
+
+def synthesize_episode_narration(chapters, voice, output_path, work_dir):
+    narration = "\n\n".join(chapter["narration"].strip() for chapter in chapters)
+    compressed_audio = os.path.join(work_dir, "episode_narration.mp3")
+    actual_voice = synthesize_speech(
+        narration, voice, compressed_audio, rate="+0%", pitch="+0Hz"
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", compressed_audio, "-ar", "48000",
+            "-ac", "1", "-c:a", "pcm_s16le", output_path,
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    if media_duration(output_path) <= 0:
+        raise RuntimeError("Episode narration conversion produced empty audio.")
+    return actual_voice
 
 
 def transcribe_word_timestamps(voice_path):
@@ -923,7 +1008,7 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
     frames_dir = os.path.join(os.path.dirname(out_mp4), "render_frames")
     shutil.rmtree(frames_dir, ignore_errors=True)
     os.makedirs(frames_dir, exist_ok=True)
-    fps = 12
+    fps = RENDER_FPS
     total_frames = int(total_duration * fps) + 1
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -967,15 +1052,20 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
             "-filter_complex",
             "[2:a]volume=0.14[music];"
             "[music][1:a]sidechaincompress=threshold=0.04:ratio=8:attack=20:release=300[ducked];"
-            "[ducked][1:a]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+            "[ducked][1:a]amix=inputs=2:duration=first:dropout_transition=2[mixed];"
+            "[mixed]loudnorm=I=-16:LRA=11:TP=-1.5[aout]",
             "-map", "0:v", "-map", "[aout]",
         ]
     else:
-        command += ["-map", "0:v", "-map", "1:a"]
+        command += [
+            "-map", "0:v", "-map", "1:a",
+            "-af", "loudnorm=I=-16:LRA=11:TP=-1.5",
+        ]
     command += [
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "30", "-preset", "veryfast", "-crf", "21",
-        "-c:a", "aac", "-b:a", "192k", "-shortest", out_mp4,
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(fps), "-preset", "veryfast", "-crf", "21",
+        "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000",
     ]
+    command += ["-shortest", out_mp4]
     subprocess.run(command, check=True)
 
 
@@ -1071,7 +1161,7 @@ def schedule_youtube_upload(
 def create_custom_thumbnail(data, theme, channel_label, thumbnail_path, layout="giant_contrast"):
     html_path = f"{thumbnail_path}.html"
     with open(html_path, "w", encoding="utf-8") as file:
-        stat = data.get("chapters", [{}])[0].get("kpi_value", "01")
+        stat = data.get("chapters", [{}])[0].get("kpi_value", "")
         file.write(
             build_thumbnail_html(
                 thumbnail_hook(data["title"]), channel_label, theme, layout, stat
@@ -1192,7 +1282,16 @@ def run_quality_gates(
         and int(video_stream.get("width", 0)) == 1920
         and int(video_stream.get("height", 0)) == 1080
     )
-    audio_codec_valid = bool(audio_stream and audio_stream.get("codec_name") == "aac")
+    frame_rate_valid = bool(
+        video_stream
+        and video_stream.get("avg_frame_rate") == f"{RENDER_FPS}/1"
+    )
+    audio_codec_valid = bool(
+        audio_stream
+        and audio_stream.get("codec_name") == "aac"
+        and int(audio_stream.get("sample_rate", 0)) == 48000
+        and int(audio_stream.get("channels", 0)) == 2
+    )
     decode_check = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", final_mp4, "-f", "null", "-"],
         stdout=subprocess.DEVNULL,
@@ -1232,9 +1331,10 @@ def run_quality_gates(
     gates = [
         ("folder_lock", folder_is_locked, "all paths stay under utubeuploda"),
         ("clean_humanized_text", text_is_clean, "no banned AI phrases"),
+        ("grounded_sources", len(data.get("sources", [])) >= 2, "at least two Google Search source citations"),
         ("duration", final_duration >= min_duration, f"{final_duration:.2f}s >= {min_duration}s"),
         ("audio_video_sync", av_sync_valid, f"delta <= 3.0s ({final_duration:.2f}s vs {audio_duration:.2f}s)"),
-        ("video_integrity", no_corrupt_frames and dimensions_valid and audio_codec_valid, "valid 1080p H.264/AAC; no decode errors"),
+        ("video_integrity", no_corrupt_frames and dimensions_valid and frame_rate_valid and audio_codec_valid, "valid 1080p24 H.264 and 48 kHz stereo AAC; no decode errors"),
         ("metadata", len(data["title"]) < 70 and bool(data["description"]) and bool(data["tags"]) and thumbnail_valid, "under-70-character title, description, tags, and designed thumbnail"),
         ("scheduled_upload", scheduled_private_upload, "publishAt is future-dated and privacyStatus is private"),
     ]
@@ -1284,7 +1384,7 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
         "style_id": style["style_id"],
         "hook_formula": style["hook_formula"],
         "pacing_id": style["pacing_id"],
-        "voice": style["voice"],
+        "voice": spec["voice"],
         "thumbnail_layout": style["thumbnail_layout"],
         "improvement_notes": build_improvement_notes(style, prior_runs, args.channel),
     })
@@ -1309,7 +1409,7 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     data = None
     parse_error = None
     for attempt in range(4):
-        prompt = f"""You are an elite YouTube documentary scriptwriter.
+        prompt = f"""You are a careful, evidence-led YouTube explainer writer and researcher.
 Channel Niche: {spec['niche']}
 Storytelling Persona: {style['name']} ({style['style_id']})
 Style direction: {style['direction']}
@@ -1317,6 +1417,14 @@ Hook formula: {style['hook_formula']}
 Pacing plan: {style['pacing_id']}
 Chapter count: exactly {chapter_count}
 Visual Layout Style Today: {layout}
+Research requirement: use Google Search and base factual claims on the retrieved sources.
+Never invent a real incident, repository, person, quote, date, pull request, benchmark, statistic, or outcome.
+If the sources do not establish a specific case, explain the general concept and label any example as hypothetical.
+Avoid exact numbers, dates, IDs, percentages, and performance claims unless a source directly supports them.
+Use a versioned product name only when Search results confirm that exact product/version.
+For each chapter, set "kpi_value" and "kpi_label" to empty strings unless the source directly supports a meaningful metric.
+Write narration as one natural spoken script: conversational, clear, restrained, and not theatrical or ominous.
+Avoid canned hooks, repeated rhetorical questions, fake urgency, and generic AI phrases.
 Previously Used Topics (STRICTLY AVOID SIMILARITY): {ledger['published_topics'][-40:]}
 Previously failed topics to avoid: {failed_topics}
 Last 10 episode learning context: {json.dumps(recent_context, ensure_ascii=True)}
@@ -1325,25 +1433,35 @@ Target Length: {word_target}
 Return ONLY valid JSON with keys:
 - "title": high-CTR curiosity-driven title under 70 chars with a 3-5 word thumbnail hook
 - "slug": lowercase-hyphenated-url-slug
-- "description": SEO-rich YouTube description with chapters
+- "description": concise SEO description without chapter headings or timestamps
 - "tags": list of 12 search keywords
 - "chapters": list of objects with "heading", "takeaway", "kpi_value", "kpi_label", "narration"
+- Each source-supported idea must be attributable to Google Search grounding; do not make up citations.
 Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry, testament, realm, game-changer.
 Do not return markdown fences or commentary. All JSON strings must be properly escaped."""
         if attempt:
-            prompt += "\nThe prior response was malformed or unusable. Return corrected strict JSON."
+            prompt += (
+                "\nThe previous response failed JSON, evidence, or numeric-claim validation. "
+                "Search again, remove every unsupported specific, and return strict JSON."
+            )
         response = retry_call(
-            lambda: ai.models.generate_content(model=GEMINI_MODEL, contents=prompt),
+            lambda: ai.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config=grounded_generation_config(),
+            ),
             "Gemini script generation",
         )
         try:
+            sources = extract_grounding_sources(response)
             candidate = validate_script_data(
                 extract_json(response.text or ""),
                 expected_chapters=chapter_count,
             )
+            candidate["sources"] = sources
         except (ValueError, TypeError, json.JSONDecodeError) as error:
             parse_error = error
-            print(f"FALLBACK: Gemini returned malformed JSON; retrying with strict JSON instructions.")
+            print("FALLBACK: Gemini response failed evidence or script validation; retrying.")
             continue
         parse_error = None
         if not is_duplicate(
@@ -1358,9 +1476,10 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
             ) from parse_error
         raise RuntimeError("QA-ABORT: Could not generate a unique non-duplicate topic.")
     run_record["title"] = data["title"]
-
-    for chapter in data["chapters"]:
-        chapter["narration"] = clean_ai_cliches(chapter["narration"])
+    thumbnail_layout = episode_thumbnail_layout(
+        style["thumbnail_layout"], data["chapters"]
+    )
+    run_record["thumbnail_layout"] = thumbnail_layout
 
     script_local = os.path.join(work_dir, "01_script_humanized.json")
     with open(script_local, "w", encoding="utf-8") as file:
@@ -1368,38 +1487,26 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     save_output_file(script_local, output_dir, "metadata.json")
 
     run_record["stage"] = "tts"
-    chapters_timed = []
-    part_files = []
-    cursor = 0.0
-    for index, chapter in enumerate(data["chapters"]):
-        part_mp3 = os.path.join(work_dir, f"part_{index}.mp3")
-        synthesize_speech(
-            chapter["narration"], style["voice"], part_mp3,
-            style["rate"], style["pitch"],
-        )
-        duration = media_duration(part_mp3)
-        chapters_timed.append({
+    chapters_timed = [
+        {
             "heading": chapter["heading"],
             "takeaway": chapter["takeaway"],
-            "kpi_value": chapter["kpi_value"],
-            "kpi_label": chapter["kpi_label"],
+            "kpi_value": chapter.get("kpi_value", ""),
+            "kpi_label": chapter.get("kpi_label", ""),
             "narration": chapter["narration"],
-            "start": round(cursor, 2),
-            "end": round(cursor + duration, 2),
-        })
-        cursor += duration
-        part_files.append(part_mp3)
+            "start": 0.0,
+            "end": 0.0,
+        }
+        for chapter in data["chapters"]
+    ]
 
-    run_record["stage"] = "audio_concat"
-    concat_list = os.path.join(work_dir, "concat.txt")
-    with open(concat_list, "w") as file:
-        for part in part_files:
-            file.write(f"file '{part}'\n")
+    run_record["stage"] = "audio_mastering"
     voice_wav = os.path.join(work_dir, "02_voice_master.wav")
-    subprocess.run([
-        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c:a", "pcm_s16le", voice_wav
-    ], check=True)
+    run_record["voice"] = synthesize_episode_narration(
+        data["chapters"], spec["voice"], voice_wav, work_dir
+    )
     audio_duration = media_duration(voice_wav)
+    run_record["duration"] = round(audio_duration, 2)
     run_record["stage"] = "whisper_alignment"
     whisper_words = transcribe_word_timestamps(voice_wav)
     whisper_local = os.path.join(work_dir, "03_whisper_timestamps.json")
@@ -1426,10 +1533,9 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
             file.write(download_bytes(drive, chosen_bgm["id"]))
         run_record["bgm_file"] = chosen_bgm["name"]
     else:
-        bgm_local = synthesize_ambient_bed(
-            os.path.join(work_dir, "ambient_bed.mp3"), cursor
-        )
-        run_record["bgm_file"] = "ambient_synth" if bgm_local else "silence"
+        bgm_local = None
+        run_record["bgm_file"] = "silence"
+        print("BGM INFO: no curated Drive track available; using clean narration-only audio.")
 
     run_record["stage"] = "visual_scene_preparation"
     html_path = os.path.join(work_dir, "04_motion_scene.html")
@@ -1454,12 +1560,12 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     folder_lock_verified = True
     final_mp4 = os.path.join(work_dir, f"05_FINAL_1080P_{now_ist.strftime('%Y-%m-%d')}.mp4")
     run_record["stage"] = "video_render"
-    render_1080p_video(html_path, voice_wav, bgm_local, final_mp4, cursor, broll_path)
+    render_1080p_video(html_path, voice_wav, bgm_local, final_mp4, audio_duration, broll_path)
     thumbnail_local = os.path.join(work_dir, "thumbnail.jpg")
     run_record["stage"] = "thumbnail_render"
     create_custom_thumbnail(
         data, spec["theme"], spec["label"], thumbnail_local,
-        style["thumbnail_layout"],
+        thumbnail_layout,
     )
     schedule_now_ist = datetime.now(IST)
     sched_dt = schedule_now_ist.replace(

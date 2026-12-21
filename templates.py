@@ -68,28 +68,23 @@ def build_motion_html(
   .layout-step_blueprint .step {{ position:absolute; width:42%; height:110px; left:29%; border:2px solid {accent}; border-radius:18px; display:flex; align-items:center; justify-content:center; font-size:30px; font-weight:800; }}
   .layout-step_blueprint .step-1 {{ top:210px; }} .layout-step_blueprint .step-2 {{ top:350px; }} .layout-step_blueprint .step-3 {{ top:490px; }}
   .visual {{ background-image:radial-gradient(circle at 50% 35%,{accent}18,transparent 58%); }}
-  .node,.point,.bar,.step {{ transition:transform .1s linear,opacity .1s linear; }}
+  .node,.point,.bar,.step {{ will-change:transform,opacity; }}
   .caption {{ text-shadow:0 2px 12px rgba(0,0,0,.8); }}
-  .visual {{ transition:filter .25s ease,transform .25s ease; animation:scene-enter .55s cubic-bezier(.2,.8,.2,1) both; }}
-  @keyframes scene-enter {{ from {{ opacity:.35; transform:scale(1.025) translateY(10px); }} to {{ opacity:1; transform:scale(1) translateY(0); }} }}
-  @keyframes shimmer {{ 0% {{ transform:translateX(-120%); }} 100% {{ transform:translateX(120%); }} }}
-  .progress {{ overflow:hidden; transition:width .12s linear; }}
-  .progress::after {{ content:""; position:absolute; inset:0; background:linear-gradient(90deg,transparent,#fff9,transparent); animation:shimmer 2.4s linear infinite; }}
+  .progress {{ overflow:hidden; }}
   .broll {{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.2; filter:saturate(.7) contrast(1.08); }}
   .grid,.topbar,.stage,.caption,.progress {{ z-index:1; }}
   .layout-kinetic_hook .hook-title {{ position:absolute; inset:150px 70px; display:grid; place-items:center; text-align:center; font-size:88px; line-height:1.04; font-weight:950; color:{accent}; text-shadow:0 10px 40px #000; }}
   .layout-kinetic_hook .hook-rule {{ position:absolute; left:18%; right:18%; top:50%; height:5px; background:{accent}; box-shadow:0 0 30px {accent}; }}
   .layout-timeline_progression .timeline {{ position:absolute; left:10%; right:10%; top:50%; height:6px; background:linear-gradient(90deg,{accent}30,{accent}); }}
   .layout-timeline_progression .point {{ position:absolute; top:calc(50% - 48px); width:130px; height:88px; border-radius:18px; background:{accent}; color:{bg}; display:grid; place-items:center; font-size:22px; font-weight:900; }}
-  .layout-timeline_progression .timeline::after {{ content:""; position:absolute; left:0; top:-11px; width:28px; height:28px; border-radius:50%; background:{accent}; box-shadow:0 0 24px {accent}; animation:timeline-run 3s ease-in-out infinite alternate; }}
-  @keyframes timeline-run {{ to {{ left:calc(100% - 28px); }} }}
+  .layout-timeline_progression .timeline-runner {{ position:absolute; left:0; top:-11px; width:28px; height:28px; border-radius:50%; background:{accent}; box-shadow:0 0 24px {accent}; }}
   .layout-data_callout .kpi-value {{ font-size:152px; text-shadow:0 0 42px {accent}70; }}
   .layout-data_callout .kpi {{ top:150px; }}
+  .layout-data_callout .kpi-value.insight {{ font-size:44px; line-height:1.2; }}
   .layout-closing_punchline .closing {{ position:absolute; inset:150px 70px; display:grid; place-items:center; text-align:center; font-size:72px; line-height:1.08; font-weight:900; }}
   .layout-closing_punchline .closing::after {{ content:""; position:absolute; left:25%; right:25%; bottom:22%; height:6px; background:{accent}; box-shadow:0 0 30px {accent}; }}
   .layout-split_comparison .left,.layout-split_comparison .right {{ background:linear-gradient(180deg,{accent}12,transparent); border-radius:18px; }}
   .layout-architecture_flowchart .node {{ background:linear-gradient(145deg,{accent}20,transparent); box-shadow:0 10px 38px #0008; }}
-  #layoutContent > * {{ animation:scene-enter .45s cubic-bezier(.2,.8,.2,1) both; }}
 </style>
 </head>
 <body>
@@ -99,7 +94,6 @@ def build_motion_html(
   <div class="stage">
     <div><div class="chapter" id="chapter">SECTION 01</div><div class="heading" id="heading">{title_safe}</div><div class="takeaway" id="takeaway">Loading visual breakdown...</div></div>
     <div class="visual layout-{layout_name}" id="visual">
-      <div class="kpi"><div class="kpi-value" id="kpiValue">01</div><div class="kpi-label" id="kpiLabel">Key System Insight</div></div>
       <div id="layoutContent"></div>
     </div>
   </div>
@@ -110,19 +104,25 @@ def build_motion_html(
   const CHAPTER_LAYOUTS = {chapter_layouts_json};
   const LAYOUTS = ["kinetic_hook","split_comparison","architecture_flowchart","timeline_progression","data_callout","closing_punchline"];
   const TOTAL_DUR = CHAPTERS.length ? CHAPTERS[CHAPTERS.length-1].end : 60;
-  const LAYOUT = "{layout_name}";
+  const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[char]));
+  const compact = (value, limit=7) => String(value ?? "").split(/\\s+/).slice(0,limit).join(" ");
   function layoutContent(active, index, visualLayout) {{
-    if (visualLayout === "kinetic_hook") return '<div class="hook-rule"></div><div class="hook-title">THE REAL<br>STORY</div>';
-    if (visualLayout === "timeline_progression") return '<div class="timeline"></div><div class="point" style="left:12%">START</div><div class="point" style="left:76%">SHIFT</div>';
-    if (visualLayout === "data_callout") return '<div class="kpi"><div class="kpi-value" id="sceneKpiValue"></div><div class="kpi-label" id="sceneKpiLabel"></div></div>';
-    if (visualLayout === "closing_punchline") return '<div class="closing">REMEMBER<br>THIS</div>';
-    if (visualLayout === "architecture_flowchart") return '<div class="node node-a">INPUT</div><div class="node node-b">SYSTEM</div><div class="node node-c">OUTPUT</div>';
-    if (visualLayout === "split_comparison") return '<div class="left">BEFORE</div><div class="right">AFTER</div>';
-    if (LAYOUT === "architecture_flowchart") return '<div class="node node-a">INPUT</div><div class="node node-b">SYSTEM</div><div class="node node-c">OUTPUT</div>';
-    if (LAYOUT === "split_comparison") return '<div class="left">BEFORE</div><div class="right">AFTER</div>';
-    if (LAYOUT === "case_study_timeline") return '<div class="line"></div><div class="point" style="left:12%">01</div><div class="point" style="left:44%">02</div><div class="point" style="left:76%">03</div>';
-    if (LAYOUT === "data_curve_graph") return '<div class="bar" style="left:12%;height:24%"></div><div class="bar" style="left:32%;height:42%"></div><div class="bar" style="left:52%;height:58%"></div><div class="bar" style="left:72%;height:76%"></div>';
-    return '<div class="step step-1">STEP 1</div><div class="step step-2">STEP 2</div><div class="step step-3">STEP 3</div>';
+    const heading=escapeHtml(active.heading);
+    const takeaway=escapeHtml(active.takeaway);
+    const shortTakeaway=escapeHtml(compact(active.takeaway,7));
+    const previous=escapeHtml(compact(CHAPTERS[Math.max(0,index-1)]?.heading || "Opening idea",4));
+    const next=escapeHtml(compact(CHAPTERS[Math.min(CHAPTERS.length-1,index+1)]?.heading || "Closing idea",4));
+    if (visualLayout === "kinetic_hook") return `<div class="hook-rule"></div><div class="hook-title">${{heading}}<br><small>${{shortTakeaway}}</small></div>`;
+    if (visualLayout === "timeline_progression") return `<div class="timeline"><span class="timeline-runner"></span></div><div class="point" style="left:12%">${{previous}}</div><div class="point" style="left:76%">${{next}}</div>`;
+    if (visualLayout === "data_callout") {{
+      const metric=active.kpi_value ? escapeHtml(active.kpi_value) : shortTakeaway;
+      const label=active.kpi_label ? escapeHtml(active.kpi_label) : "KEY INSIGHT";
+      return `<div class="kpi"><div class="kpi-value ${{active.kpi_value ? "" : "insight"}}">${{metric}}</div><div class="kpi-label">${{label}}</div></div>`;
+    }}
+    if (visualLayout === "closing_punchline") return `<div class="closing">${{takeaway}}</div>`;
+    if (visualLayout === "architecture_flowchart") return `<div class="node node-a">${{heading}}</div><div class="node node-b">${{shortTakeaway}}</div><div class="node node-c">${{next}}</div>`;
+    if (visualLayout === "split_comparison") return `<div class="left"><small>THE IDEA</small>${{heading}}</div><div class="right"><small>WHY IT MATTERS</small>${{takeaway}}</div>`;
+    return `<div class="step step-1">${{previous}}</div><div class="step step-2">${{heading}}</div><div class="step step-3">${{next}}</div>`;
   }}
   window.updateFrame = function(t) {{
     const pct = Math.min(100, Math.max(0, t/TOTAL_DUR*100));
@@ -139,18 +139,14 @@ def build_motion_html(
       visual.className="visual layout-"+visualLayout;
       document.getElementById("layoutContent").innerHTML=layoutContent(active,index,visualLayout);
     }}
-    if(visualLayout==="data_callout") {{
-      document.getElementById("sceneKpiValue").textContent=active.kpi_value;
-      document.getElementById("sceneKpiLabel").textContent=active.kpi_label;
-    }}
     document.getElementById("chapter").textContent="SECTION "+String(index+1).padStart(2,"0")+" • {layout_name.upper()}";
     document.getElementById("heading").textContent=active.heading;
     document.getElementById("takeaway").textContent=active.takeaway;
-    document.getElementById("kpiValue").textContent=active.kpi_value;
-    document.getElementById("kpiLabel").textContent=active.kpi_label;
     const local=Math.min(1,Math.max(0,(t-active.start)/Math.max(1,active.end-active.start)));
     const nodes=document.querySelectorAll("#layoutContent .node,#layoutContent .point,#layoutContent .bar,#layoutContent .step");
     nodes.forEach((node,i)=>{{const phase=(t*.9+i*.7)%(Math.PI*2);const anchor=node.classList.contains("node-c")?"translateX(-50%) ":"";node.style.transform=anchor+"translateY("+Math.sin(phase)*12+"px) scale("+(0.98+Math.cos(phase)*.02)+")";node.style.opacity=.72+Math.sin(phase)*.18;}});
+    const runner=document.querySelector("#layoutContent .timeline-runner");
+    if(runner) runner.style.left=(local*96)+"%";
     const activeWords=WORDS.filter(word=>word.start>=active.start && word.end<=active.end);
     if(activeWords.length) {{
       let wordIndex=activeWords.findIndex(word=>t>=word.start && t<=word.end);

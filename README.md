@@ -68,14 +68,24 @@ uploads that directory as a workflow artifact even if rendering or upload
 fails. Drive storage-quota and permission write failures are logged and do not
 block YouTube upload; Drive read failures remain fatal where required.
 
-Each channel rotates among five documented storytelling personas with distinct
-hooks, pacing, voice/rate/pitch, thumbnail design, and mood. The edit mixes
-chapter-specific visual layouts with roughly 4.5-second motion cuts; optional
-Pexels/Pixabay keys enable stock-footage backgrounds. Run history is restored
-from the previous Actions artifact and informs topic, style, quality, and music
-selection on the next run. Failed attempts are included in style rotation and
-record their failing stage; generated script metadata is preserved before TTS
-so early failures remain diagnosable.
+Each channel rotates among five storytelling structures, while keeping one
+neutral narrator voice per channel to preserve a consistent brand sound.
+Scripts require Google Search grounding with at least two distinct citations;
+the pipeline rejects unverified numeric claims and keeps the model from
+inventing specific incidents, IDs, dates, and metrics. It renders a single
+continuous narration track at a neutral rate and pitch, normalizes final audio,
+and uses clean voice-only audio when no curated Drive music is available.
+Google Search grounding may incur usage-based Gemini API charges; check the
+Google AI Studio project’s billing and current pricing.
+Edge TTS is still synthetic; genuinely human narration requires a real recording
+or a separately authorized voice provider.
+Chapter visuals use the actual headings and takeaways rather than generic
+placeholder labels, with roughly 4.5-second motion cuts. Optional Pexels/Pixabay
+keys enable stock-footage backgrounds. Run history is restored from the
+previous Actions artifact and informs topic, style, quality, and music selection
+on the next run. Failed attempts are included in style rotation and record their
+failing stage; generated script metadata is preserved before TTS so early
+failures remain diagnosable.
 
 Manual runs default to a short test render. **Test mode is not a dry run**: it
 still uploads the rendered video and sets its configured future publish time.
