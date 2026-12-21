@@ -103,6 +103,28 @@ class EnginePreflightTests(unittest.TestCase):
         self.assertEqual(operation.call_count, 3)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
 
+    def test_speech_synthesis_passes_negative_rate_and_pitch_as_single_cli_args(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = os.path.join(directory, "voice.mp3")
+
+            def create_audio(command, **_kwargs):
+                with open(output_path, "wb") as audio:
+                    audio.write(b"audio")
+                return SimpleNamespace(returncode=0)
+
+            with (
+                mock.patch.object(engine.subprocess, "run", side_effect=create_audio) as run,
+                mock.patch.object(engine, "media_duration", return_value=2.0),
+            ):
+                engine.synthesize_speech(
+                    "Test narration", "en-US-AndrewNeural", output_path,
+                    rate="-4%", pitch="-2Hz",
+                )
+
+        command = run.call_args.args[0]
+        self.assertIn("--rate=-4%", command)
+        self.assertIn("--pitch=-2Hz", command)
+
     def test_drive_preflight_warns_and_continues_on_storage_quota_error(self):
         quota_error = MockDriveHttpError(
             403,

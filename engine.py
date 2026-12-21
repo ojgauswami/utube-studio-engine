@@ -839,7 +839,7 @@ def synthesize_speech(text, voice, output_path, rate="+0%", pitch="+0Hz"):
                     return subprocess.run(
                         [
                             "edge-tts", "--voice", candidate_voice,
-                            "--rate", rate, "--pitch", pitch,
+                            f"--rate={rate}", f"--pitch={pitch}",
                             "--text", text, "--write-media", output_path,
                         ],
                         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
