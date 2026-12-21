@@ -5,9 +5,37 @@ Dual-channel YouTube production pipeline for:
 - `01_TECH_AI_CHANNEL`
 - `02_PSYCH_MINDSET_CHANNEL`
 
+## YouTube authorization
+
+The OAuth helper authorizes both channels in the browser, verifies the returned
+channel handles, saves refresh tokens to a mode-`0600` local `.env`, and (when
+the GitHub CLI is authenticated in this repository) syncs the tokens directly
+to its Actions secrets. No tokens need to be copied or pasted.
+
+1. Enable the YouTube Data API v3 in the Google Cloud project for your OAuth
+   credentials and create/download an OAuth **Desktop app** client JSON.
+2. Put that file at `client_secret.json` in the repository root. It is ignored
+   by Git; do not commit or share it.
+3. From the repository root, run:
+
+   ```bash
+   python auth_channels.py
+   ```
+
+4. Sign in to `@lonelead` for `01_TECH_AI_CHANNEL`, then
+   `@factland420-c1v` for `02_PSYCH_MINDSET_CHANNEL`, and approve access.
+   The helper checks each channel handle before saving anything.
+
+To authorize from another client JSON path, use
+`python auth_channels.py --client-secrets /path/to/client_secret.json`.
+To skip GitHub secret synchronization, use `--no-github-sync`. The local
+pipeline loads the saved `.env` automatically. GitHub Actions requires
+`gh auth login` and a checked-out repository so the helper can set
+`YT_TOKEN_TECH_AI` and `YT_TOKEN_PSYCH_MINDSET` as Actions secrets.
+
 ## GitHub Actions setup
 
-Add these repository secrets:
+Add these repository secrets (the two YouTube tokens are added by the helper):
 
 - `GEMINI_API_KEY`
 - `GDRIVE_ROOT_FOLDER_ID`
@@ -17,6 +45,17 @@ Add these repository secrets:
 
 The service account must have Editor access to the Google Drive root folder.
 The workflow runs at 08:00 IST and 10:00 IST and can also be started manually.
+The pipeline uploads video metadata and a generated custom thumbnail, then
+schedules the video as private for its configured publish time.
 
 Manual runs default to a 45-second test render. Select a channel and run
 `Dual-Channel Daily YouTube Autopilot` from the Actions tab.
+
+## Google Drive sandbox
+
+- Root: [utubeuploda](https://google.com)
+- Tech channel: [01_TECH_AI_CHANNEL](https://drive.google.com/drive/folders/17P4Cm6MTljMnfBybFup9gzJWHBhUEtgR)
+- Psychology channel: [02_PSYCH_MINDSET_CHANNEL](https://drive.google.com/drive/folders/1eLd1J_rBgap7tRfO4KflMggWcd7_DKIC)
+
+All pipeline Drive operations must remain inside `utubeuploda`. The service account
+must have Editor access only to that sandbox.
