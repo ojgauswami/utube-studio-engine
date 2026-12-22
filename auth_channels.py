@@ -96,6 +96,38 @@ def authorize_channel(client_secrets, channel):
         return payload
 
 
+def authorize_drive(client_secrets):
+    print(
+        "\nGoogle Drive\n"
+        "A Google authorization page will open. Approve Drive access for the "
+        "account that owns the utubeuploda folder and its 5 TB storage."
+    )
+    input("Press Enter to open the Drive authorization page...")
+    flow = InstalledAppFlow.from_client_secrets_file(
+        str(client_secrets),
+        ["https://www.googleapis.com/auth/drive"],
+    )
+    credentials = flow.run_local_server(
+        host="localhost",
+        port=8080,
+        open_browser=True,
+        authorization_prompt_message=(
+            "Open this URL in your browser if it did not open automatically:\n{url}"
+        ),
+        prompt="consent",
+        access_type="offline",
+        include_granted_scopes="true",
+    )
+    if not credentials.refresh_token:
+        raise RuntimeError(
+            "Google did not issue a Drive refresh token. Revoke this app's "
+            "existing Google Account access and authorize Drive again."
+        )
+    payload = json.loads(credentials.to_json())
+    payload["purpose"] = "google_drive_personal_storage"
+    return payload
+
+
 def encode_secret(payload):
     token = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     encoded = base64.urlsafe_b64encode(token).decode("ascii").rstrip("=")
@@ -203,6 +235,9 @@ def main():
         payload = authorize_channel(client_secrets, channel)
         stored[channel["env_key"]] = encode_secret(payload)
         print(f"Verified {channel['handle']} and received its refresh token.")
+    drive_payload = authorize_drive(client_secrets)
+    stored["GDRIVE_OAUTH_JSON"] = encode_secret(drive_payload)
+    print("Verified Drive authorization and received its refresh token.")
 
     update_env_file(args.env_file, stored)
     print(f"Tokens saved to {args.env_file.resolve()} with owner-only file permissions.")

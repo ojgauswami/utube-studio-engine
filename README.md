@@ -10,12 +10,13 @@ Dual-channel YouTube production pipeline for:
 `auth_channels.py` authorizes both channels, verifies their handles and channel
 IDs, saves refresh tokens to a mode-`0600` local `.env`, and optionally syncs
 them to GitHub Actions secrets. The helper requests upload, force-SSL,
-read-only, and Analytics scopes.
+read-only, Analytics, and personal Drive scopes.
 
 1. Enable YouTube Data API v3 and YouTube Analytics API access.
 2. Place a Google OAuth Desktop client JSON as `client_secret.json`.
 3. Run `python auth_channels.py`.
 4. Approve access for `@lonelead`, then `@factland420-c1v`.
+5. Approve Drive access for the account that owns `utubeuploda`.
 
 Do not commit `client_secret.json`, `.env`, or service-account JSON.
 

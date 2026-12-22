@@ -89,6 +89,40 @@ class EnginePreflightTests(unittest.TestCase):
         validate_drive.assert_called_once_with(drive, root)
         self.assertEqual(validate_youtube.call_count, 2)
 
+    def test_personal_drive_oauth_credentials_take_priority_over_service_account(self):
+        oauth = {
+            "client_id": "drive-client",
+            "client_secret": "drive-secret",
+            "refresh_token": "drive-refresh",
+        }
+        encoded = "base64:" + base64.urlsafe_b64encode(
+            json.dumps(oauth).encode()
+        ).decode().rstrip("=")
+        credentials = mock.Mock()
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "GDRIVE_OAUTH_JSON": encoded,
+                    "GDRIVE_SERVICE_ACCOUNT_JSON": json.dumps(
+                        {"type": "service_account"}
+                    ),
+                },
+                clear=True,
+            ),
+            mock.patch.object(
+                engine.oauth_credentials,
+                "Credentials",
+                return_value=credentials,
+            ),
+            mock.patch.object(engine, "build", return_value=object()) as build,
+        ):
+            drive = engine.get_drive_service()
+
+        build.assert_called_once()
+        credentials.refresh.assert_called_once()
+        self.assertIsNotNone(drive)
+
     def test_grounded_gemini_config_requests_google_search(self):
         config = engine.grounded_generation_config()
 

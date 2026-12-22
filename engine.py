@@ -282,7 +282,6 @@ def execute_with_retry(request, label="Google API request"):
 def check_required_environment():
     required = (
         "GDRIVE_ROOT_FOLDER_ID",
-        "GDRIVE_SERVICE_ACCOUNT_JSON",
         "GEMINI_API_KEY",
         "YT_TOKEN_TECH_AI",
         "YT_TOKEN_PSYCH_MINDSET",
@@ -304,10 +303,31 @@ def check_required_environment():
             f"({root_folder_id}); set it to the utubeuploda folder ID."
         )
     try:
-        json_env("GDRIVE_SERVICE_ACCOUNT_JSON")
+        sa_value = os.environ.get("GDRIVE_SERVICE_ACCOUNT_JSON", "").strip()
+        oauth_value = os.environ.get("GDRIVE_OAUTH_JSON", "").strip()
+        if sa_value:
+            json_env("GDRIVE_SERVICE_ACCOUNT_JSON")
+            print("PREFLIGHT PASS: Drive service-account credentials decode.")
+        elif oauth_value:
+            oauth = json_env("GDRIVE_OAUTH_JSON")
+            missing = [
+                key for key in ("client_id", "client_secret", "refresh_token")
+                if not oauth.get(key)
+            ]
+            if missing:
+                raise ValueError(
+                    "GDRIVE_OAUTH_JSON missing required key(s): "
+                    + ", ".join(missing)
+                )
+            print("PREFLIGHT PASS: Drive OAuth credentials decode.")
+        else:
+            raise RuntimeError(
+                "PREFLIGHT FAIL: set GDRIVE_OAUTH_JSON for personal/My Drive "
+                "storage or GDRIVE_SERVICE_ACCOUNT_JSON for Shared Drive storage."
+            )
         for name in ("YT_TOKEN_TECH_AI", "YT_TOKEN_PSYCH_MINDSET"):
             decode_channel_token(required_env(name))
-        print("PREFLIGHT PASS: service-account JSON and both OAuth token payloads decode.")
+        print("PREFLIGHT PASS: both YouTube OAuth token payloads decode.")
     except (ValueError, TypeError, binascii.Error) as error:
         raise RuntimeError(f"PREFLIGHT FAIL: malformed credential JSON: {error}") from error
     return root_folder_id
@@ -537,6 +557,23 @@ def json_env(name):
 
 
 def get_drive_service():
+    oauth_value = os.environ.get("GDRIVE_OAUTH_JSON", "").strip()
+    if oauth_value:
+        oauth = json_env("GDRIVE_OAUTH_JSON")
+        creds = oauth_credentials.Credentials(
+            token=None,
+            refresh_token=oauth["refresh_token"],
+            token_uri=oauth.get("token_uri", "https://oauth2.googleapis.com/token"),
+            client_id=oauth["client_id"],
+            client_secret=oauth["client_secret"],
+            scopes=["https://www.googleapis.com/auth/drive"],
+        )
+        retry_call(
+            lambda: creds.refresh(Request()),
+            "Google Drive OAuth refresh",
+        )
+        return build("drive", "v3", credentials=creds)
+
     sa_info = json_env("GDRIVE_SERVICE_ACCOUNT_JSON")
     creds = service_account.Credentials.from_service_account_info(
         sa_info, scopes=["https://www.googleapis.com/auth/drive"]
@@ -1847,6 +1884,7 @@ def _safe_failure_message(error):
         "GEMINI_API_KEY",
         "GDRIVE_ROOT_FOLDER_ID",
         "GDRIVE_SERVICE_ACCOUNT_JSON",
+        "GDRIVE_OAUTH_JSON",
         "YT_TOKEN_TECH_AI",
         "YT_TOKEN_PSYCH_MINDSET",
     ):

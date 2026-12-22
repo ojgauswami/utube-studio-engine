@@ -94,8 +94,10 @@ The next prompt-generation step must use these measurements alongside run histor
 
 ## 30-day plan
 
-- Fix OAuth by requesting Analytics scope and reauthorizing both channels.
-- Restore the Drive root to Shared Drive or use OAuth-delegated Drive access.
+- Fix OAuth by requesting Analytics and Drive scope and reauthorizing.
+- Personal/My Drive storage uses the owner's OAuth refresh token.
+- Shared Drive storage uses a service account and the Drive root can also remain
+  under My Drive only while OAuth-backed uploads are used.
 - Replace the current generic edge-tts voices only after recording an internal
   blind listening panel of at least 10 paragraphs per candidate.
 - Add a licensed music and effects manifest with source URL, license, creator,
