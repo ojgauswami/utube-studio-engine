@@ -8,3 +8,5 @@ __pycache__/
 *.tmp
 run_history.json
 output/
+.kokoro/
+.pytest_cache/

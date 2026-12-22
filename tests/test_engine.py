@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import engine
-from templates import build_motion_html, build_thumbnail_html
+from templates import build_motion_html, build_shorts_html, build_thumbnail_html
 
 
 class MockDriveHttpError(Exception):
@@ -903,6 +903,204 @@ class EngineOutputTests(unittest.TestCase):
         update_body = youtube.videos.return_value.update.call_args.kwargs["body"]
         self.assertEqual(update_body["id"], "new-video-id")
         self.assertEqual(update_body["status"]["publishAt"], future)
+
+    def test_style_selection_prefers_higher_retention_measured_style(self):
+        history = [
+            {
+                "channel": "01_TECH_AI_CHANNEL",
+                "style_id": "brutal_myth_bust",
+                "hook_formula": "popular-belief-collision",
+                "pacing_id": "claim-proof-reversal",
+                "youtube_analytics": {
+                    "status": "measured",
+                    "averageViewPercentage": 62.5,
+                    "estimatedMinutesWatched": 180.0,
+                },
+            },
+            {
+                "channel": "01_TECH_AI_CHANNEL",
+                "style_id": "rapid_fire_tool_battle",
+                "hook_formula": "head-to-head-challenge",
+                "pacing_id": "rapid-comparison",
+                "youtube_analytics": {
+                    "status": "measured",
+                    "averageViewPercentage": 28.0,
+                    "estimatedMinutesWatched": 40.0,
+                },
+            },
+            {
+                "channel": "01_TECH_AI_CHANNEL",
+                "style_id": "deep_dive_breakdown",
+                "hook_formula": "hidden-system-reveal",
+                "pacing_id": "layered-investigation",
+            },
+        ]
+        chosen = engine.select_episode_style("01_TECH_AI_CHANNEL", history)
+        self.assertEqual(chosen["style_id"], "brutal_myth_bust")
+
+    def test_preflight_validates_drive_oauth_even_when_service_account_is_set(self):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GDRIVE_ROOT_FOLDER_ID": "folder-123",
+                "GDRIVE_SERVICE_ACCOUNT_JSON": json.dumps({"type": "service_account"}),
+                "GDRIVE_OAUTH_JSON": json.dumps({"client_id": "only-id"}),
+                "YT_TOKEN_TECH_AI": "{}",
+                "YT_TOKEN_PSYCH_MINDSET": "{}",
+            },
+            clear=True,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "GDRIVE_OAUTH_JSON missing required key"):
+                engine.check_required_environment(require_gemini=False)
+
+    def test_stock_clip_falls_back_to_openverse_cc0_without_api_keys(self):
+        api_payload = json.dumps({
+            "results": [{"url": "https://example.org/cc0-diagram.jpg"}]
+        }).encode("utf-8")
+
+        class _FakeResponse:
+            def __init__(self, body):
+                self._body = body
+
+            def read(self, *_args):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(
+                    engine,
+                    "urlopen",
+                    side_effect=[_FakeResponse(api_payload), _FakeResponse(b"fake-jpg")],
+                ),
+                mock.patch.object(engine.subprocess, "run") as run_mock,
+            ):
+                clip = engine.fetch_stock_clip("neural network", tmp)
+
+        self.assertIsNotNone(clip)
+        self.assertTrue(clip.endswith("stock_broll.mp4"))
+        run_mock.assert_called_once()
+
+    def test_load_channel_skill_reads_markdown_mandate(self):
+        skill = engine.load_channel_skill("01_TECH_AI_CHANNEL")
+        self.assertIn("Producer Mandate", skill)
+        self.assertIn("Kokoro", skill)
+
+    def test_human_audio_override_takes_priority_over_tts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            override = os.path.join(tmp, "human.wav")
+            out_wav = os.path.join(tmp, "out.wav")
+            with open(override, "wb") as f:
+                f.write(b"RIFF")
+            with (
+                mock.patch.object(engine.subprocess, "run") as run_mock,
+                mock.patch.object(engine, "media_duration", return_value=12.5),
+            ):
+                voice = engine.synthesize_episode_narration(
+                    [{"narration": "Hello world."}], "en-US-AndrewNeural", out_wav, tmp,
+                    override_path=override,
+                )
+        self.assertEqual(voice, "human_override")
+        run_mock.assert_called_once()
+
+    def test_whisper_fallback_produces_proportional_word_timings(self):
+        chapters = [{"narration": "One two three four"}]
+        with mock.patch.object(engine, "transcribe_word_timestamps", side_effect=RuntimeError("boom")):
+            words = engine.extract_word_timestamps_with_fallback("voice.wav", chapters, 4.0)
+        self.assertEqual(len(words), 4)
+        self.assertEqual(words[0]["start"], 0.0)
+        self.assertEqual(words[-1]["end"], 4.0)
+
+    def test_grounded_numeric_claim_allows_numbers_present_in_grounding_text(self):
+        data = {
+            "title": "How AI Grew Faster",
+            "slug": "how-ai-grew-faster",
+            "description": "Grounded breakdown.",
+            "tags": ["ai"],
+            "chapters": [{
+                "heading": "Growth In 2026",
+                "takeaway": "Adoption rose 42% across teams.",
+                "kpi_value": "42%",
+                "kpi_label": "ADOPTION",
+                "narration": "In 2026, adoption reached 42% in surveyed teams.",
+            }],
+        }
+        grounded = "Survey in 2026 showed 42% adoption across engineering teams."
+        validated = engine.validate_script_data(data, expected_chapters=1, grounded_text=grounded)
+        self.assertEqual(validated["chapters"][0]["kpi_value"], "42%")
+
+    def test_shorts_html_contains_vertical_layout_and_word_sync(self):
+        html_out = build_shorts_html(
+            {"heading": "Hook", "takeaway": "Fast insight", "start": 0.0, "end": 15.0},
+            engine.CHANNEL_SPECS["01_TECH_AI_CHANNEL"]["theme"],
+            "TECH & AI WORKFLOWS",
+            [{"word": "Hook", "start": 0.1, "end": 0.5}],
+        )
+        self.assertIn("width:1080px; height:1920px;", html_out)
+        self.assertIn("window.updateFrame", html_out)
+
+    def test_vision_critic_gate_rejects_defective_frames(self):
+        ai = mock.Mock()
+        ai.models.generate_content.return_value = mock.Mock(
+            text='{"pass": false, "issues": ["black frame at 50%"]}'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx in range(3):
+                with open(os.path.join(tmp, f"critic_frame_{idx}.jpg"), "wb") as f:
+                    f.write(b"jpg")
+            with mock.patch.object(engine.subprocess, "run"):
+                with self.assertRaisesRegex(RuntimeError, "Vision Critic rejected"):
+                    engine.run_vision_critic_gate(ai, "final.mp4", 30.0, tmp)
+
+    def test_evolve_summarizes_channel_lessons_by_retention(self):
+        import evolve
+        history = {
+            "runs": [
+                {
+                    "channel": "01_TECH_AI_CHANNEL",
+                    "outcome": "success",
+                    "style_id": "deep_dive_breakdown",
+                    "youtube_analytics": {"status": "measured", "averageViewPercentage": 55.0, "estimatedMinutesWatched": 120.0},
+                },
+                {
+                    "channel": "01_TECH_AI_CHANNEL",
+                    "outcome": "failure",
+                    "style_id": "brutal_myth_bust",
+                },
+            ]
+        }
+        ranked = evolve.summarize_channel_lessons(history, "01_TECH_AI_CHANNEL")
+        self.assertEqual(ranked[0][2], "deep_dive_breakdown")
+        self.assertEqual(ranked[1][4], 1)
+
+    def test_notify_webhook_sends_telegram_and_discord_when_configured(self):
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with (
+            mock.patch.dict(
+                os.environ,
+                {
+                    "TELEGRAM_BOT_TOKEN": "tg-tok",
+                    "TELEGRAM_CHAT_ID": "12345",
+                    "DISCORD_WEBHOOK_URL": "https://discord.example/hook",
+                },
+                clear=True,
+            ),
+            mock.patch.object(engine, "urlopen", return_value=_FakeResp()) as urlopen_mock,
+        ):
+            engine.notify_webhook("01_TECH_AI_CHANNEL", "Test Title", "vid-123")
+        self.assertEqual(urlopen_mock.call_count, 2)
 
 
 if __name__ == "__main__":

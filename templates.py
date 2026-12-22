@@ -206,3 +206,60 @@ background:radial-gradient(ellipse at 78% 45%,{theme["accent"]}24,transparent 40
 h1{{font-size:110px;line-height:1.04;margin:38px 0 25px;letter-spacing:-4px}}
 p{{font-size:42px;opacity:.78;max-width:1550px}}
 </style><body><div class="grid"></div><main class="content"><div class="label">{html.escape(channel_label)}</div><h1>{html.escape(channel_label)}</h1><p>{html.escape(niche)}</p></main></body></html>"""
+
+
+def build_shorts_html(chapter, theme, channel_label, words=None):
+    bg = theme["bg"]
+    accent = theme["accent"]
+    text = theme["text"]
+    heading = html.escape(chapter.get("heading", ""))
+    takeaway = html.escape(chapter.get("takeaway", ""))
+    kpi_value = html.escape(chapter.get("kpi_value", ""))
+    kpi_label = html.escape(chapter.get("kpi_label", ""))
+    channel_safe = html.escape(channel_label)
+    start_t = float(chapter.get("start", 0.0))
+    end_t = float(chapter.get("end", max(start_t + 1.0, 30.0)))
+    words_json = json.dumps(words or []).replace("<", "\\u003c")
+    kpi_html = (
+        f'<div class="kpi"><div class="kpi-val">{kpi_value}</div><div class="kpi-lbl">{kpi_label}</div></div>'
+        if kpi_value else ""
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><style>
+  * {{ box-sizing:border-box; margin:0; padding:0; }}
+  body {{ width:1080px; height:1920px; overflow:hidden; background:{bg}; color:{text}; font-family:Inter,-apple-system,sans-serif; }}
+  .grid {{ position:absolute; inset:0; opacity:.65; background-image:linear-gradient(rgba(255,255,255,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.04) 1px,transparent 1px); background-size:56px 56px; }}
+  .badge {{ position:absolute; top:110px; left:72px; color:{accent}; font-size:28px; font-weight:800; letter-spacing:4px; text-transform:uppercase; }}
+  .card {{ position:absolute; left:72px; right:72px; top:220px; padding:52px; border-radius:32px; border:2px solid {accent}44; background:linear-gradient(160deg,{accent}14,rgba(0,0,0,.45)); }}
+  .heading {{ font-size:74px; line-height:1.08; font-weight:900; }}
+  .takeaway {{ margin-top:34px; padding-left:24px; border-left:5px solid {accent}; font-size:38px; line-height:1.4; opacity:.92; }}
+  .kpi {{ margin-top:42px; text-align:center; padding:28px; border-radius:20px; background:rgba(0,0,0,.45); }}
+  .kpi-val {{ color:{accent}; font-size:110px; font-weight:950; }}
+  .kpi-lbl {{ font-size:28px; opacity:.85; }}
+  .caption {{ position:absolute; left:64px; right:64px; bottom:320px; min-height:150px; display:flex; align-items:center; justify-content:center; text-align:center; padding:28px 36px; border-radius:24px; background:rgba(0,0,0,.78); border:2px solid {accent}66; font-size:46px; font-weight:850; line-height:1.25; }}
+  .progress {{ position:absolute; left:0; bottom:0; height:12px; background:{accent}; width:0%; }}
+</style></head>
+<body>
+  <div class="grid"></div>
+  <div class="badge">{channel_safe} • SHORT</div>
+  <div class="card"><div class="heading">{heading}</div><div class="takeaway">{takeaway}</div>{kpi_html}</div>
+  <div class="caption" id="caption">{heading}</div>
+  <div class="progress" id="progress"></div>
+<script>
+  const START = {start_t};
+  const END = {end_t};
+  const WORDS = {words_json};
+  window.updateFrame = function(localSec) {{
+    const dur = Math.max(1, END - START);
+    const t = START + localSec;
+    document.getElementById("progress").style.width = Math.min(100, Math.max(0, localSec / dur * 100)) + "%";
+    const active = WORDS.filter(w => w.start >= START && w.end <= END);
+    if (active.length) {{
+      let idx = active.findIndex(w => t >= w.start && t <= w.end);
+      if (idx < 0) idx = active.findIndex(w => w.start > t);
+      if (idx < 0) idx = active.length - 1;
+      const s = Math.max(0, idx - 3);
+      document.getElementById("caption").textContent = active.slice(s, s + 7).map(w => w.word).join(" ");
+    }}
+  }};
+</script></body></html>"""

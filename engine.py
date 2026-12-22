@@ -28,7 +28,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from playwright.sync_api import sync_playwright
 
-from templates import build_banner_html, build_motion_html, build_thumbnail_html
+from templates import build_banner_html, build_motion_html, build_shorts_html, build_thumbnail_html
 
 IST = pytz.timezone("Asia/Kolkata")
 YOUTUBE_PRIVACY_STATUS = "private"
@@ -46,6 +46,7 @@ CHANNEL_SPECS = {
         "label": "TECH & AI WORKFLOWS",
         "niche": "English Tech, AI Workflows, Open-Source GitHub Tools & Software Architecture Breakdowns",
         "voice": "en-US-AndrewNeural",
+        "kokoro_voice": "am_adam",
         "theme": {"bg": "#0A0E17", "accent": "#00F5D4", "text": "#F8FAFC"},
         "layouts": ["architecture_flowchart", "split_comparison", "case_study_timeline", "data_curve_graph", "step_blueprint"],
         "schedule_hour_ist": 19,
@@ -58,6 +59,7 @@ CHANNEL_SPECS = {
         "label": "MINDSET & PSYCHOLOGY",
         "niche": "Psychology, Cognitive Biases, Dopamine & Science-Backed Self-Improvement",
         "voice": "en-US-BrianNeural",
+        "kokoro_voice": "af_heart",
         "theme": {"bg": "#141210", "accent": "#F59E0B", "text": "#FEF3C7"},
         "layouts": ["architecture_flowchart", "split_comparison", "case_study_timeline", "data_curve_graph", "step_blueprint"],
         "schedule_hour_ist": 21,
@@ -306,10 +308,12 @@ def check_required_environment(require_gemini=True):
     try:
         sa_value = os.environ.get("GDRIVE_SERVICE_ACCOUNT_JSON", "").strip()
         oauth_value = os.environ.get("GDRIVE_OAUTH_JSON", "").strip()
-        if sa_value:
-            json_env("GDRIVE_SERVICE_ACCOUNT_JSON")
-            print("PREFLIGHT PASS: Drive service-account credentials decode.")
-        elif oauth_value:
+        if not sa_value and not oauth_value:
+            raise RuntimeError(
+                "PREFLIGHT FAIL: set GDRIVE_OAUTH_JSON for personal/My Drive "
+                "storage or GDRIVE_SERVICE_ACCOUNT_JSON for Shared Drive storage."
+            )
+        if oauth_value:
             oauth = json_env("GDRIVE_OAUTH_JSON")
             missing = [
                 key for key in ("client_id", "client_secret", "refresh_token")
@@ -321,11 +325,9 @@ def check_required_environment(require_gemini=True):
                     + ", ".join(missing)
                 )
             print("PREFLIGHT PASS: Drive OAuth credentials decode.")
-        else:
-            raise RuntimeError(
-                "PREFLIGHT FAIL: set GDRIVE_OAUTH_JSON for personal/My Drive "
-                "storage or GDRIVE_SERVICE_ACCOUNT_JSON for Shared Drive storage."
-            )
+        if sa_value:
+            json_env("GDRIVE_SERVICE_ACCOUNT_JSON")
+            print("PREFLIGHT PASS: Drive service-account credentials decode.")
         for name in ("YT_TOKEN_TECH_AI", "YT_TOKEN_PSYCH_MINDSET"):
             decode_channel_token(required_env(name))
         print("PREFLIGHT PASS: both YouTube OAuth token payloads decode.")
@@ -480,14 +482,17 @@ def validate_drive_root(drive, root_folder_id):
         raise RuntimeError(
             "GDRIVE_ROOT_FOLDER_ID does not identify the expected utubeuploda folder."
         )
-    with tempfile.NamedTemporaryFile(prefix="drive-preflight-", suffix=".txt") as scratch_file:
+    with tempfile.NamedTemporaryFile(
+        prefix="drive-preflight-", suffix=".txt", delete=False
+    ) as scratch_file:
         scratch_file.write(b"Drive preflight verification\n")
-        scratch_file.flush()
+        scratch_path = scratch_file.name
+    try:
         scratch = best_effort_drive_write(
             lambda: execute_with_retry(
                 drive.files().create(
                     body={"name": f".utube-studio-preflight-{int(time.time())}.txt", "parents": [root_folder_id]},
-                    media_body=MediaFileUpload(scratch_file.name, mimetype="text/plain"),
+                    media_body=MediaFileUpload(scratch_path, mimetype="text/plain"),
                     fields="id",
                     supportsAllDrives=True,
                 ),
@@ -495,6 +500,9 @@ def validate_drive_root(drive, root_folder_id):
             ),
             "Drive root write verification",
         )
+    finally:
+        if os.path.exists(scratch_path):
+            os.remove(scratch_path)
     if scratch is None:
         return False
     file_id = scratch.get("id")
@@ -734,6 +742,25 @@ def select_episode_style(channel_name, history):
         candidates = [style for style in styles if style["style_id"] != previous.get("style_id")]
     if not candidates:
         candidates = styles
+
+    style_scores = {}
+    for item in same_channel:
+        analytics = item.get("youtube_analytics")
+        if isinstance(analytics, dict) and analytics.get("status") == "measured":
+            retention = float(analytics.get("averageViewPercentage", 0) or 0)
+            watch_minutes = float(analytics.get("estimatedMinutesWatched", 0) or 0)
+            score = retention + min(watch_minutes, 500.0) * 0.05
+            style_scores.setdefault(item["style_id"], []).append(score)
+
+    scored_candidates = [
+        (sum(style_scores[s["style_id"]]) / len(style_scores[s["style_id"]]), s)
+        for s in candidates
+        if s["style_id"] in style_scores
+    ]
+    if scored_candidates:
+        best_score = max(score for score, _ in scored_candidates)
+        top_styles = [s for score, s in scored_candidates if score >= best_score - 2.0]
+        return random.choice(top_styles)
     return random.choice(candidates)
 
 
@@ -775,6 +802,52 @@ def history_prompt_context(history, channel_name, limit=10):
     return recent
 
 
+def load_channel_skill(channel_name):
+    skills_dir = Path(__file__).resolve().parent / "skills"
+    skill_path = skills_dir / f"{channel_name}.md"
+    parts = []
+    if skill_path.is_file():
+        parts.append(skill_path.read_text(encoding="utf-8").strip())
+    else:
+        roles = STUDIO_ROLES.get(channel_name, {})
+        parts.append("\n".join(f"- {role}: {mandate}" for role, mandate in roles.items()))
+    lessons_path = skills_dir / f"lessons_{channel_name}.md"
+    if lessons_path.is_file():
+        parts.append(lessons_path.read_text(encoding="utf-8").strip())
+    return "\n\n".join(part for part in parts if part)
+
+
+def fetch_openverse_bgm(query, output_dir):
+    """Fetch a zero-key CC0/public-domain audio track from Openverse when Drive BGM is absent."""
+    try:
+        request = URLRequest(
+            "https://api.openverse.org/v1/audio/"
+            f"?q={quote_plus(query)}&license=cc0,pdm&page_size=5",
+            headers={"User-Agent": "utube-studio-engine/1.0"},
+        )
+        with urlopen(request, timeout=15) as response:
+            results = json.loads(response.read()).get("results", [])
+        for item in results:
+            audio_url = item.get("url")
+            if not isinstance(audio_url, str) or not audio_url.startswith(("https://", "http://")):
+                continue
+            bgm_path = os.path.join(output_dir, "openverse_bgm.audio")
+            with urlopen(URLRequest(audio_url, headers={"User-Agent": "utube-studio-engine/1.0"}), timeout=20) as resp:
+                data = resp.read(25_000_001)
+                if not data or len(data) > 25_000_000:
+                    continue
+                with open(bgm_path, "wb") as target:
+                    target.write(data)
+            if media_duration(bgm_path) >= 10.0:
+                title = (item.get("title") or "openverse_cc0").strip()[:60]
+                print(f"BGM PASS: fetched Openverse CC0 audio ({title}).")
+                return bgm_path, f"openverse:{title}"
+            os.remove(bgm_path)
+    except Exception as error:
+        print(f"BGM INFO: Openverse CC0 audio fallback unavailable ({type(error).__name__}).")
+    return None, None
+
+
 def choose_bgm_track(files, mood, history):
     recent_tracks = {
         item.get("bgm_file")
@@ -797,11 +870,63 @@ def choose_bgm_track(files, mood, history):
     return random.choice(preferred or unused)
 
 
+def _fetch_openverse_broll(query, output_dir):
+    """Fetch a zero-key CC0/public-domain image from Openverse and animate a Ken Burns clip."""
+    try:
+        request = URLRequest(
+            "https://api.openverse.org/v1/images/"
+            f"?q={quote_plus(query)}&license=cc0,pdm&page_size=5",
+            headers={"User-Agent": "utube-studio-engine/1.0"},
+        )
+        with urlopen(request, timeout=15) as response:
+            results = json.loads(response.read()).get("results", [])
+        image_url = next(
+            (
+                item.get("url")
+                for item in results
+                if isinstance(item.get("url"), str)
+                and item["url"].startswith(("https://", "http://"))
+            ),
+            None,
+        )
+        if not image_url:
+            return None
+        image_path = os.path.join(output_dir, "openverse_source.img")
+        clip_path = os.path.join(output_dir, "stock_broll.mp4")
+        with urlopen(URLRequest(image_url, headers={"User-Agent": "utube-studio-engine/1.0"}), timeout=20) as response:
+            data = response.read(20_000_001)
+            if len(data) > 20_000_000 or not data:
+                return None
+            with open(image_path, "wb") as target:
+                target.write(data)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-loop", "1", "-i", image_path, "-t", "8", "-an",
+                "-vf", (
+                    "scale=2112:1188:force_original_aspect_ratio=increase,"
+                    "crop=2112:1188,"
+                    "zoompan=z='min(zoom+0.0008,1.12)':d=192:s=1920x1080:fps=24"
+                ),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", clip_path,
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        os.remove(image_path)
+        print("B-ROLL PASS: generated Ken Burns motion clip from Openverse CC0 image.")
+        return clip_path
+    except Exception as error:
+        print(
+            f"B-ROLL INFO: Openverse CC0 fallback unavailable ({type(error).__name__}); "
+            "using animated graphics."
+        )
+        return None
+
+
 def fetch_stock_clip(query, output_dir):
     pexels_key = os.environ.get("PEXELS_API_KEY", "").strip()
     pixabay_key = os.environ.get("PIXABAY_API_KEY", "").strip()
     if not pexels_key and not pixabay_key:
-        return None
+        return _fetch_openverse_broll(query, output_dir)
 
     video_url = None
     try:
@@ -893,12 +1018,17 @@ def extract_json(raw):
     return json.loads(text)
 
 
-def has_unverified_numeric_claim(text):
+def has_unverified_numeric_claim(text, grounded_text=""):
     remaining = VERSIONED_PRODUCT_NAME.sub("", text)
-    return any(character.isdigit() for character in remaining)
+    if not any(character.isdigit() for character in remaining):
+        return False
+    if not grounded_text:
+        return True
+    tokens = re.findall(r"\d+(?:[.,:/-]\d+)*%?", remaining)
+    return any(token not in grounded_text for token in tokens)
 
 
-def validate_script_data(data, expected_chapters=None):
+def validate_script_data(data, expected_chapters=None, grounded_text=""):
     if not isinstance(data, dict):
         raise ValueError("Gemini response must be a JSON object.")
     required = {"title", "slug", "description", "tags", "chapters"}
@@ -924,7 +1054,7 @@ def validate_script_data(data, expected_chapters=None):
     if expected_chapters is not None and len(data["chapters"]) != expected_chapters:
         raise ValueError(f"Gemini response must contain exactly {expected_chapters} chapters.")
     if any(
-        has_unverified_numeric_claim(data[field])
+        has_unverified_numeric_claim(data[field], grounded_text)
         for field in ("title", "description")
     ):
         raise ValueError("Script title and description cannot contain unverified numeric claims.")
@@ -940,7 +1070,7 @@ def validate_script_data(data, expected_chapters=None):
         ):
             raise ValueError("Chapter KPI fields must be strings; leave them empty without verified data.")
         if any(
-            has_unverified_numeric_claim(chapter.get(field, ""))
+            has_unverified_numeric_claim(chapter.get(field, ""), grounded_text)
             for field in ("heading", "takeaway", "narration", "kpi_value", "kpi_label")
         ):
             raise ValueError(
@@ -954,6 +1084,23 @@ def validate_script_data(data, expected_chapters=None):
         if any(re.search(re.escape(banned), chapter_text, re.IGNORECASE) for banned in BANNED_AI_WORDS):
             raise ValueError("Script contains a canned AI phrase; regenerate it instead of deleting words.")
     return data
+
+
+def extract_grounding_text(response):
+    parts = []
+    for candidate in getattr(response, "candidates", None) or []:
+        metadata = getattr(candidate, "grounding_metadata", None)
+        for query in getattr(metadata, "web_search_queries", None) or []:
+            parts.append(str(query))
+        for support in getattr(metadata, "grounding_supports", None) or []:
+            seg = getattr(support, "segment", None)
+            if getattr(seg, "text", None):
+                parts.append(str(seg.text))
+        for chunk in getattr(metadata, "grounding_chunks", None) or []:
+            web = getattr(chunk, "web", None)
+            if getattr(web, "title", None):
+                parts.append(str(web.title))
+    return "\n".join(parts)
 
 
 def extract_grounding_sources(response):
@@ -1091,8 +1238,57 @@ def synthesize_speech(text, voice, output_path, rate="+0%", pitch="+0Hz"):
     raise RuntimeError("Speech synthesis failed for primary and fallback voices: " + "; ".join(failures))
 
 
-def synthesize_episode_narration(chapters, voice, output_path, work_dir):
+def synthesize_kokoro_speech(text, voice, output_path):
+    """Generate Apache-2.0 neural speech via kokoro-onnx if installed and model files exist."""
+    if not voice:
+        return False
+    model_path = os.environ.get("KOKORO_MODEL_PATH", ".kokoro/kokoro-v1.0.onnx")
+    voices_path = os.environ.get("KOKORO_VOICES_PATH", ".kokoro/voices-v1.0.bin")
+    if not (os.path.isfile(model_path) and os.path.isfile(voices_path)):
+        return False
+    try:
+        import soundfile as sf
+        from kokoro_onnx import Kokoro
+    except ImportError:
+        return False
+    kokoro = Kokoro(model_path, voices_path)
+    samples, sample_rate = kokoro.create(text, voice=voice, speed=1.0)
+    sf.write(output_path, samples, sample_rate)
+    return os.path.isfile(output_path) and os.path.getsize(output_path) > 0 and media_duration(output_path) > 0
+
+
+def synthesize_episode_narration(
+    chapters, voice, output_path, work_dir, override_path=None, kokoro_voice=None,
+):
+    if override_path and os.path.isfile(override_path):
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", override_path, "-ar", "48000",
+                "-ac", "1", "-c:a", "pcm_s16le", output_path,
+            ],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        if media_duration(output_path) > 0:
+            print("VOICE PASS: using creator human audio override.")
+            return "human_override"
+
     narration = "\n\n".join(chapter["narration"].strip() for chapter in chapters)
+    kokoro_raw = os.path.join(work_dir, "episode_kokoro.wav")
+    try:
+        if synthesize_kokoro_speech(narration, kokoro_voice, kokoro_raw):
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", kokoro_raw, "-ar", "48000",
+                    "-ac", "1", "-c:a", "pcm_s16le", output_path,
+                ],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+            if media_duration(output_path) > 0:
+                print(f"VOICE PASS: synthesized via Kokoro ({kokoro_voice}).")
+                return f"kokoro:{kokoro_voice}"
+    except Exception as error:
+        print(f"VOICE WARN: Kokoro TTS failed ({error}); falling back to Edge TTS.")
+
     compressed_audio = os.path.join(work_dir, "episode_narration.mp3")
     actual_voice = synthesize_speech(
         narration, voice, compressed_audio, rate="+0%", pitch="+0Hz"
@@ -1128,6 +1324,31 @@ def transcribe_word_timestamps(voice_path):
     if not words:
         raise RuntimeError("QA-ABORT: Faster-Whisper returned no word timestamps.")
     return words
+
+
+def extract_word_timestamps_with_fallback(voice_path, chapters, total_duration):
+    """Use Whisper word timestamps first, falling back to proportional word timing on error."""
+    try:
+        return transcribe_word_timestamps(voice_path)
+    except Exception as error:
+        print(f"WHISPER WARN: {error}; using proportional word-timing fallback.")
+    all_words = [
+        word
+        for chapter in chapters
+        for word in chapter.get("narration", "").split()
+        if word.strip()
+    ]
+    if not all_words or total_duration <= 0:
+        raise RuntimeError("QA-ABORT: No words or audio duration available for timing alignment.")
+    step = total_duration / len(all_words)
+    return [
+        {
+            "word": word,
+            "start": round(index * step, 3),
+            "end": round((index + 1) * step, 3),
+        }
+        for index, word in enumerate(all_words)
+    ]
 
 
 def align_chapter_timings(chapters, words):
@@ -1272,6 +1493,86 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
     ]
     command += ["-shortest", out_mp4]
     subprocess.run(command, check=True)
+
+
+def render_shorts_clip(chapter, theme, channel_label, voice_wav, bgm_path, out_mp4, words, work_dir):
+    """Render a 1080x1920 vertical Short from a single timed chapter."""
+    start_t = float(chapter.get("start", 0.0))
+    end_t = float(chapter.get("end", start_t + 15.0))
+    duration = min(58.0, max(5.0, end_t - start_t))
+    short_wav = os.path.join(work_dir, "short_voice.wav")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-ss", f"{start_t:.3f}", "-t", f"{duration:.3f}",
+            "-i", voice_wav, "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", short_wav,
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    html_path = os.path.join(work_dir, "short_scene.html")
+    with open(html_path, "w", encoding="utf-8") as file:
+        file.write(build_shorts_html(chapter, theme, channel_label, words))
+    frames_dir = os.path.join(work_dir, "short_frames")
+    shutil.rmtree(frames_dir, ignore_errors=True)
+    os.makedirs(frames_dir, exist_ok=True)
+    fps = RENDER_FPS
+    total_frames = int(duration * fps) + 1
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1080, "height": 1920})
+        page.goto(f"file://{os.path.abspath(html_path)}")
+        for frame_index in range(total_frames):
+            page.evaluate(f"window.updateFrame({frame_index / fps})")
+            page.screenshot(path=f"{frames_dir}/frame_{frame_index:06d}.png")
+        browser.close()
+    command = [
+        "ffmpeg", "-y", "-framerate", str(fps), "-i", f"{frames_dir}/frame_%06d.png",
+        "-i", short_wav,
+    ]
+    if bgm_path and os.path.exists(bgm_path):
+        command += [
+            "-stream_loop", "-1", "-i", bgm_path,
+            "-filter_complex", audio_filter_graph(True), "-map", "0:v", "-map", "[aout]",
+        ]
+    else:
+        command += [
+            "-filter_complex", audio_filter_graph(False), "-map", "0:v", "-map", "[aout]",
+        ]
+    command += [
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", str(fps), "-preset", "veryfast", "-crf", "21",
+        "-c:a", "aac", "-b:a", AUDIO_STEREO_BITRATE, "-ac", "2", "-ar", "48000",
+        "-shortest", out_mp4,
+    ]
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    return out_mp4
+
+
+def run_vision_critic_gate(ai, final_mp4, duration, work_dir):
+    """V-Model Critic: inspect sampled MP4 keyframes with Gemini Vision before upload."""
+    sample_times = [max(0.5, duration * pct) for pct in (0.15, 0.50, 0.85)]
+    parts = [
+        "Inspect these 3 keyframes from a rendered 1080p YouTube video. "
+        "Reject ONLY if there is a blank/black frame, severe text overlap, or unreadable clipped layout. "
+        'Return ONLY JSON: {"pass": true/false, "issues": ["..."]}.'
+    ]
+    for idx, ts in enumerate(sample_times):
+        frame_path = os.path.join(work_dir, f"critic_frame_{idx}.jpg")
+        subprocess.run(
+            ["ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", final_mp4, "-frames:v", "1", "-q:v", "4", frame_path],
+            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        )
+        with open(frame_path, "rb") as img_file:
+            parts.append(types.Part.from_bytes(data=img_file.read(), mime_type="image/jpeg"))
+    response = retry_call(
+        lambda: ai.models.generate_content(model=GEMINI_MODEL, contents=parts),
+        "V-Model Vision Critic inspection",
+    )
+    verdict = extract_json(response.text or "{}")
+    if not verdict.get("pass", True):
+        raise RuntimeError(
+            "QA-ABORT: V-Model Vision Critic rejected rendered frames: "
+            + "; ".join(verdict.get("issues", ["visual defect"]))
+        )
+    print("VISION QA PASS: V-Model Critic approved sampled keyframes.")
 
 
 def schedule_youtube_upload(
@@ -1559,6 +1860,45 @@ def run_quality_gates(
     return final_duration
 
 
+def propose_hook_angles(ai, spec, style, avoid_titles, recent_context):
+    """Harness2 Inner Loop (Propose -> Probe -> Compose): pick the strongest non-duplicate angle."""
+    try:
+        prompt = (
+            f"Propose 3 distinct YouTube episode angles for niche: {spec['niche']}.\n"
+            f"Persona: {style['name']} | Hook formula: {style['hook_formula']}\n"
+            f"Strictly avoid similarity to: {avoid_titles[-25:]}\n"
+            f"Recent analytics context: {json.dumps(recent_context[-5:], ensure_ascii=True)}\n"
+            'Return ONLY JSON array of 3 objects: [{"title": "...", "angle": "...", "curiosity_score": 1-10}].'
+        )
+        response = retry_call(
+            lambda: ai.models.generate_content(model=GEMINI_MODEL, contents=prompt),
+            "Harness2 Propose-Probe angles",
+        )
+        candidates = extract_json(response.text or "[]")
+        if not isinstance(candidates, list):
+            return None
+        valid = []
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title", "")).strip()
+            angle = str(item.get("angle", "")).strip()
+            if not title or len(title) >= 70 or is_duplicate(title, avoid_titles):
+                continue
+            if any(re.search(re.escape(w), f"{title} {angle}", re.IGNORECASE) for w in BANNED_AI_WORDS):
+                continue
+            score = float(item.get("curiosity_score", 5) or 5)
+            valid.append((score, item))
+        if valid:
+            valid.sort(key=lambda pair: pair[0], reverse=True)
+            chosen = valid[0][1]
+            print(f"HARNESS2 PROBE PASS: selected angle '{chosen.get('title')}'.")
+            return chosen
+    except Exception as error:
+        print(f"HARNESS2 INFO: angle probing skipped ({type(error).__name__}); using direct generation.")
+    return None
+
+
 def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     spec = CHANNEL_SPECS[args.channel]
     run_record["stage"] = "drive_setup"
@@ -1616,6 +1956,13 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
 
     run_record["stage"] = "gemini_generation"
     ai = genai.Client(api_key=required_env("GEMINI_API_KEY"))
+    chosen_angle = None
+    if not args.test_mode:
+        chosen_angle = propose_hook_angles(
+            ai, spec, style,
+            ledger["published_topics"] + recent_titles + failed_topics,
+            recent_context,
+        )
     chapter_count = style["chapter_count"]
     word_target = (
         f"130 words ({chapter_count} concise chapters)"
@@ -1626,6 +1973,8 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     for attempt in range(2):
         prompt = f"""You are a careful, evidence-led YouTube explainer writer and researcher.
 Channel Niche: {spec['niche']}
+Channel Skill Mandate:
+{load_channel_skill(args.channel)}
 Storytelling Persona: {style['name']} ({style['style_id']})
 Style direction: {style['direction']}
 Hook formula: {style['hook_formula']}
@@ -1644,6 +1993,7 @@ Previously Used Topics (STRICTLY AVOID SIMILARITY): {ledger['published_topics'][
 Previously failed topics to avoid: {failed_topics}
 Last 10 episode learning context: {json.dumps(recent_context, ensure_ascii=True)}
 Improvement applied this episode: {run_record['improvement_notes']}
+Probed winning angle (if provided): {json.dumps(chosen_angle, ensure_ascii=True) if chosen_angle else 'none'}
 Target Length: {word_target}
 Return ONLY valid JSON with keys:
 - "title": high-CTR curiosity-driven title under 70 chars with a 3-5 word thumbnail hook
@@ -1669,9 +2019,11 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         )
         try:
             sources = extract_grounding_sources(response)
+            grounded_text = extract_grounding_text(response)
             candidate = validate_script_data(
                 extract_json(response.text or ""),
                 expected_chapters=chapter_count,
+                grounded_text=grounded_text,
             )
             candidate["sources"] = sources
         except (ValueError, TypeError, json.JSONDecodeError) as error:
@@ -1716,14 +2068,39 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     ]
 
     run_record["stage"] = "audio_mastering"
+    override_local = None
+    override_folder_id = find_or_create_folder(drive, "audio_override", ch_folder_id)
+    override_files = execute_with_retry(
+        drive.files().list(
+            q=f"'{override_folder_id}' in parents and trashed=false",
+            fields="files(id,name)",
+            supportsAllDrives=True, includeItemsFromAllDrives=True,
+        ),
+        "Check Drive human audio override",
+    ).get("files", [])
+    override_match = next(
+        (
+            item for item in override_files
+            if item.get("name", "").lower().startswith(data["slug"].lower())
+            and item.get("name", "").lower().endswith((".wav", ".mp3", ".m4a", ".flac"))
+        ),
+        None,
+    )
+    if override_match:
+        override_local = os.path.join(work_dir, f"override_{override_match['name']}")
+        with open(override_local, "wb") as file:
+            file.write(download_bytes(drive, override_match["id"]))
     voice_wav = os.path.join(work_dir, "02_voice_master.wav")
     run_record["voice"] = synthesize_episode_narration(
-        data["chapters"], spec["voice"], voice_wav, work_dir
+        data["chapters"], spec["voice"], voice_wav, work_dir,
+        override_path=override_local, kokoro_voice=spec.get("kokoro_voice"),
     )
     audio_duration = media_duration(voice_wav)
     run_record["duration"] = round(audio_duration, 2)
     run_record["stage"] = "whisper_alignment"
-    whisper_words = transcribe_word_timestamps(voice_wav)
+    whisper_words = extract_word_timestamps_with_fallback(
+        voice_wav, data["chapters"], audio_duration
+    )
     whisper_local = os.path.join(work_dir, "03_whisper_timestamps.json")
     with open(whisper_local, "w") as file:
         json.dump({"words": whisper_words}, file, indent=2)
@@ -1748,9 +2125,14 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
             file.write(download_bytes(drive, chosen_bgm["id"]))
         run_record["bgm_file"] = chosen_bgm["name"]
     else:
-        bgm_local = None
-        run_record["bgm_file"] = "silence"
-        print("BGM INFO: no curated Drive track available; using clean narration-only audio.")
+        bgm_local, openverse_label = fetch_openverse_bgm(
+            f"{style['mood']} instrumental ambient", work_dir
+        )
+        if bgm_local:
+            run_record["bgm_file"] = openverse_label
+        else:
+            run_record["bgm_file"] = "silence"
+            print("BGM INFO: no curated Drive or Openverse track available; using clean narration-only audio.")
 
     run_record["stage"] = "visual_scene_preparation"
     html_path = os.path.join(work_dir, "04_motion_scene.html")
@@ -1799,6 +2181,8 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         folder_lock_verified, audio_duration, thumbnail_local, publish_iso,
         run_record,
     )
+    run_record["stage"] = "vision_critic"
+    run_vision_critic_gate(ai, final_mp4, final_duration, work_dir)
     run_record["qa_score"] = 100
     run_record["duration"] = round(final_duration, 2)
     run_record["layout_sequence"] = chapter_layouts
@@ -1809,6 +2193,17 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     save_output_file(final_mp4, output_dir)
     save_output_file(thumbnail_local, output_dir)
     save_output_file(script_local, output_dir, "metadata.json")
+    if chapters_timed:
+        try:
+            short_mp4 = os.path.join(work_dir, "short_01.mp4")
+            render_shorts_clip(
+                chapters_timed[0], spec["theme"], spec["label"],
+                voice_wav, bgm_local, short_mp4, whisper_words, work_dir,
+            )
+            save_output_file(short_mp4, output_dir)
+            upload_or_update_file(drive, short_mp4, "short_01.mp4", ep_drive_id, "video/mp4")
+        except Exception as short_error:
+            print(f"SHORTS WARN: vertical clip skipped ({short_error}); 16:9 episode retained.")
 
     run_record["stage"] = "drive_episode_archive"
     upload_or_update_file(drive, script_local, "01_script_humanized.json", ep_drive_id, "application/json")
@@ -1824,6 +2219,7 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         thumbnail_local, data, spec["category_id"], publish_iso, run_record,
     )
     run_record["video_id"] = yt_video_id
+    notify_webhook(args.channel, data["title"], yt_video_id)
     run_record["stage"] = "post_upload_audit"
     trace_local = os.path.join(work_dir, "06_execution_trace.log")
     with open(trace_local, "w") as file:
@@ -1878,6 +2274,45 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         f"& scheduled on YouTube (ID: {yt_video_id})"
     )
     run_record["stage"] = "complete"
+
+
+def notify_webhook(channel_name, title, video_id):
+    """Send an optional private-upload preview alert to Telegram or Discord."""
+    message = (
+        f"[utube-studio-engine] Private video ready for review\n"
+        f"Channel: {channel_name}\n"
+        f"Title: {title}\n"
+        f"Studio URL: https://studio.youtube.com/video/{video_id}/edit"
+    )
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    discord_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if tg_token and tg_chat:
+        try:
+            payload = json.dumps({"chat_id": tg_chat, "text": message}).encode("utf-8")
+            req = URLRequest(
+                f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req, timeout=10):
+                pass
+            print("NOTIFY PASS: sent Telegram review alert.")
+        except Exception as error:
+            print(f"NOTIFY WARN: Telegram alert skipped ({type(error).__name__}).")
+    if discord_url:
+        try:
+            payload = json.dumps({"content": message}).encode("utf-8")
+            req = URLRequest(
+                discord_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "utube-studio-engine/1.0"},
+            )
+            with urlopen(req, timeout=10):
+                pass
+            print("NOTIFY PASS: sent Discord review alert.")
+        except Exception as error:
+            print(f"NOTIFY WARN: Discord alert skipped ({type(error).__name__}).")
 
 
 def _safe_failure_message(error):

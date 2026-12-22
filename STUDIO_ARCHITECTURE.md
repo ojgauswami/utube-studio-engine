@@ -324,3 +324,20 @@ the user's Windows desktop are not automatically visible here. Never upload
   directional context, not proven causal optimization. CTR and detailed
   retention curves are absent, and the system does not autonomously promote
   code or publish a learned strategy without QA.
+
+### Free & open-source stack research (2026-12-23)
+
+- **Openverse API (implemented as zero-key CC0 B-roll fallback):**
+  `https://api.openverse.org/v1/images/` requires no API key for read-only
+  search and filters strictly to `license=cc0,pdm`. When `PEXELS_API_KEY` and
+  `PIXABAY_API_KEY` are unset, `engine.py` now fetches a CC0/public-domain
+  image and renders an 8-second Ken Burns pan/zoom `1920x1080` clip via FFmpeg.
+- **Kokoro ONNX (`kokoro-onnx`, MIT code / Apache-2.0 weights):** ~80 MB INT8 /
+  ~300 MB FP32 neural TTS that runs near or faster than real-time on CPU—the
+  strongest drop-in open-source upgrade candidate to replace `edge-tts` once
+  model caching and a blind listening check are added.
+- **Manim Community (`manim`, MIT):** Programmatic Python animation engine
+  for technical/AI diagrams and math explainers (best suited for an optional
+  local/containerized stage due to Cairo/LaTeX dependencies).
+- **Chatterbox TTS (MIT, `resemble-ai/chatterbox`):** Archived by Resemble AI
+  and GPU-oriented; not recommended for CPU-only GitHub Actions runners.

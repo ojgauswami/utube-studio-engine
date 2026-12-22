@@ -20,11 +20,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for candidate in $(gh run list --workflow daily_autopilot.yml --branch main --limit 30 --json databaseId --jq '.[].databaseId'); do
-            if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts" --jq '.artifacts | any(.name == "youtube-production-history" and .expired == false)' 2>/dev/null | grep -q true; then
-              echo "run_id=$candidate" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
+          for workflow in youtube_learning.yml daily_autopilot.yml; do
+            for candidate in $(gh run list --workflow "$workflow" --branch main --limit 30 --json databaseId --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})][].databaseId"); do
+              if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts" --jq '.artifacts | any(.name == "youtube-production-history" and .expired == false)' 2>/dev/null | grep -q true; then
+                echo "run_id=$candidate" >> "$GITHUB_OUTPUT"
+                echo "Previous history found in ${workflow} run ${candidate}."
+                exit 0
+              fi
+            done
           done
       - name: Restore previous run history
         if: steps.history.outputs.run_id != ''
@@ -58,6 +61,10 @@ jobs:
           YT_TOKEN_TECH_AI: ${{ secrets.YT_TOKEN_TECH_AI }}
           YT_TOKEN_PSYCH_MINDSET: ${{ secrets.YT_TOKEN_PSYCH_MINDSET }}
         run: python engine.py --channel 02_PSYCH_MINDSET_CHANNEL --analytics-only
+      - name: Update channel performance lessons
+        run: |
+          python evolve.py --channel 01_TECH_AI_CHANNEL
+          python evolve.py --channel 02_PSYCH_MINDSET_CHANNEL
       - name: Upload learning outputs
         if: always()
         uses: actions/upload-artifact@v7
