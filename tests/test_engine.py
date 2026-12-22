@@ -19,6 +19,46 @@ class MockDriveHttpError(Exception):
 
 
 class EnginePreflightTests(unittest.TestCase):
+    def test_channel_role_catalog_has_four_specialist_roles(self):
+        for channel in ("01_TECH_AI_CHANNEL", "02_PSYCH_MINDSET_CHANNEL"):
+            roles = engine.STUDIO_ROLES[channel]
+            self.assertEqual(
+                set(roles),
+                {"producer", "editor", "voice", "growth"},
+            )
+
+    def test_video_analytics_merge_updates_only_matching_channel(self):
+        history = {
+            "runs": [
+                {
+                    "channel": "01_TECH_AI_CHANNEL",
+                    "video_id": "tech-video",
+                },
+                {
+                    "channel": "02_PSYCH_MINDSET_CHANNEL",
+                    "video_id": "psych-video",
+                },
+            ]
+        }
+        measurements = {
+            "tech-video": {
+                "status": "measured",
+                "views": 125,
+                "averageViewPercentage": 44.2,
+            }
+        }
+
+        self.assertTrue(
+            engine.merge_video_analytics(
+                history, "01_TECH_AI_CHANNEL", measurements
+            )
+        )
+        self.assertEqual(
+            history["runs"][0]["youtube_analytics"]["views"],
+            125,
+        )
+        self.assertNotIn("youtube_analytics", history["runs"][1])
+
     def test_decodes_raw_and_base64_channel_tokens(self):
         payload = {"refresh_token": "placeholder", "channel_id": "UC_test"}
         raw = json.dumps(payload)

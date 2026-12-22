@@ -150,6 +150,21 @@ AUDIO_STEREO_BITRATE = "384k"
 REQUIRED_YOUTUBE_SCOPES = {
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.force-ssl",
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
+}
+STUDIO_ROLES = {
+    "01_TECH_AI_CHANNEL": {
+        "producer": "Master clarity, evidence, pacing, and system diagrams.",
+        "editor": "Mix dynamic cuts every 3-6 seconds and keep diagrams legible.",
+        "voice": "Protect natural emphasis, pauses, pronunciation, and low music ducking.",
+        "growth": "Compare CTR, retention, replay, and watch-time signals.",
+    },
+    "02_PSYCH_MINDSET_CHANNEL": {
+        "producer": "Build compassionate, grounded stories without manipulation or diagnosis.",
+        "editor": "Use restrained transitions and deliberate pauses for reflection.",
+        "voice": "Use calm, credible, close-mic energy with no theatrical creepiness.",
+        "growth": "Compare retention and audience satisfaction, never only views.",
+    },
 }
 
 
@@ -329,6 +344,104 @@ def validate_youtube_oauth(channel_name):
             f"channel {expected_id}."
         )
     return True
+
+
+def fetch_youtube_video_analytics(channel_name, video_ids, days=28):
+    spec = CHANNEL_SPECS[channel_name]
+    token = decode_channel_token(required_env(spec["yt_secret_env"]))
+    granted_scopes = set(token.get("scopes") or [])
+    required = "https://www.googleapis.com/auth/yt-analytics.readonly"
+    if required not in granted_scopes:
+        print(
+            f"ANALYTICS INFO: {spec['youtube_handle']} token lacks "
+            f"{required}; Analytics learning is paused until reauthorization."
+        )
+        return {}
+
+    credentials = oauth_credentials.Credentials.from_authorized_user_info(
+        token, scopes=token.get("scopes"),
+    )
+    retry_call(
+        lambda: credentials.refresh(Request()),
+        f"{spec['youtube_handle']} Analytics OAuth refresh",
+    )
+    analytics = build("youtubeAnalytics", "v2", credentials=credentials)
+    end_date = datetime.now(timezone.utc).date()
+    start_date = end_date - timedelta(days=days)
+    results = {}
+    for video_id in sorted(set(video_ids)):
+        if not video_id:
+            continue
+        try:
+            response = execute_with_retry(
+                analytics.reports().query(
+                    ids=f"channel=={EXPECTED_CHANNEL_IDS[channel_name]}",
+                    startDate=start_date.isoformat(),
+                    endDate=end_date.isoformat(),
+                    metrics=(
+                        "views,likes,comments,estimatedMinutesWatched,"
+                        "averageViewDuration,averageViewPercentage,"
+                        "subscribersGained,subscribersLost"
+                    ),
+                    dimensions="video",
+                    filters=f"video=={video_id}",
+                    sort="-views",
+                    maxResults=10,
+                ),
+                f"{spec['youtube_handle']} YouTube Analytics",
+            )
+            column_headers = [
+                header["name"] for header in response.get("columnHeaders", [])
+            ]
+            rows = response.get("rows", [])
+            if not rows:
+                results[video_id] = {"status": "pending", "days": days}
+                continue
+            values = dict(zip(column_headers, rows[0]))
+            results[video_id] = {
+                "status": "measured",
+                "days": days,
+                "views": int(values.get("views", 0)),
+                "likes": int(values.get("likes", 0)),
+                "comments": int(values.get("comments", 0)),
+                "estimatedMinutesWatched": float(
+                    values.get("estimatedMinutesWatched", 0)
+                ),
+                "averageViewDuration": float(
+                    values.get("averageViewDuration", 0)
+                ),
+                "averageViewPercentage": float(
+                    values.get("averageViewPercentage", 0)
+                ),
+                "subscribersGained": int(values.get("subscribersGained", 0)),
+                "subscribersLost": int(values.get("subscribersLost", 0)),
+            }
+        except Exception as error:
+            print(
+                f"ANALYTICS WARN: {video_id} could not be measured: "
+                f"{_safe_failure_message(error)}"
+            )
+            results[video_id] = {
+                "status": "error",
+                "days": days,
+                "failure_reason": _safe_failure_message(error),
+            }
+    return results
+
+
+def merge_video_analytics(history, channel_name, measurements):
+    changed = False
+    for run in history.setdefault("runs", []):
+        if run.get("channel") != channel_name:
+            continue
+        video_id = run.get("video_id")
+        if video_id in measurements:
+            previous = run.get("youtube_analytics")
+            current = measurements[video_id]
+            if previous != current:
+                run["youtube_analytics"] = current
+                changed = True
+    return changed
 
 
 def validate_drive_root(drive, root_folder_id):
@@ -1814,11 +1927,25 @@ def persist_run_record(record, drive, root_folder_id, work_dir, output_dir):
         )
 
 
+def persist_analytics_history(history, output_dir):
+    repository_history = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "run_history.json"
+    )
+    with open(repository_history, "w", encoding="utf-8") as file:
+        json.dump(history, file, indent=2)
+    save_output_file(repository_history, output_dir)
+
+
 def main():
     load_local_env()
     parser = argparse.ArgumentParser()
     parser.add_argument("--channel", required=True, choices=list(CHANNEL_SPECS))
     parser.add_argument("--test-mode", action="store_true")
+    parser.add_argument(
+        "--analytics-only",
+        action="store_true",
+        help="Poll YouTube Analytics and update run history without generating or uploading an episode.",
+    )
     args = parser.parse_args()
 
     started = time.monotonic()
@@ -1854,8 +1981,38 @@ def main():
     root_folder_id = os.environ.get("GDRIVE_ROOT_FOLDER_ID", "").strip()
     try:
         drive, root_folder_id = preflight()
-        run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir)
-        run_record["outcome"] = "success"
+        if args.analytics_only:
+            history_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "run_history.json"
+            )
+            history = {"runs": []}
+            if os.path.isfile(history_path):
+                with open(history_path, encoding="utf-8") as file:
+                    history = json.load(file)
+            video_ids = [
+                run.get("video_id")
+                for run in history.get("runs", [])
+                if run.get("channel") == args.channel
+                and run.get("outcome") == "success"
+                and run.get("video_id")
+            ][-50:]
+            measurements = fetch_youtube_video_analytics(
+                args.channel, video_ids, days=28
+            )
+            if merge_video_analytics(history, args.channel, measurements):
+                persist_analytics_history(history, output_dir)
+                print(
+                    f"ANALYTICS PASS: updated {len(measurements)} video records "
+                    f"for {args.channel}."
+                )
+            else:
+                persist_analytics_history(history, output_dir)
+                print("ANALYTICS INFO: no new measured values; run history retained.")
+            run_record["outcome"] = "success"
+            run_record["stage"] = "analytics_only_complete"
+        else:
+            run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir)
+            run_record["outcome"] = "success"
     except Exception as error:
         if isinstance(error, PreflightError):
             drive = error.drive
@@ -1865,15 +2022,15 @@ def main():
         raise
     finally:
         run_record["duration_seconds"] = round(time.monotonic() - started, 2)
-        try:
-            persist_run_record(run_record, drive, root_folder_id, work_dir, output_dir)
-        except Exception as ledger_error:
-            if run_record["outcome"] == "failure":
-                print(f"RUN HISTORY WARNING: could not persist outcome: {_safe_failure_message(ledger_error)}")
-            else:
-                raise
-        finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
+        if not args.analytics_only:
+            try:
+                persist_run_record(run_record, drive, root_folder_id, work_dir, output_dir)
+            except Exception as ledger_error:
+                if run_record["outcome"] == "failure":
+                    print(f"RUN HISTORY WARNING: could not persist outcome: {_safe_failure_message(ledger_error)}")
+                else:
+                    raise
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,74 @@
+name: YouTube Learning Agent
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  collect-and-learn:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Locate previous run history
+        id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for candidate in $(gh run list --workflow daily_autopilot.yml --branch main --limit 30 --json databaseId --jq '.[].databaseId'); do
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts" --jq '.artifacts | any(.name == "youtube-production-history" and .expired == false)' 2>/dev/null | grep -q true; then
+              echo "run_id=$candidate" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+      - name: Restore previous run history
+        if: steps.history.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: youtube-production-history
+          run-id: ${{ steps.history.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ./
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install learning dependencies
+        run: pip install -q -r requirements.txt
+      - name: Poll Tech channel analytics
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_ROOT_FOLDER_ID }}
+          YT_TOKEN_TECH_AI: ${{ secrets.YT_TOKEN_TECH_AI }}
+          YT_TOKEN_PSYCH_MINDSET: ${{ secrets.YT_TOKEN_PSYCH_MINDSET }}
+        run: python engine.py --channel 01_TECH_AI_CHANNEL --analytics-only
+      - name: Poll Psychology channel analytics
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_ROOT_FOLDER_ID }}
+          YT_TOKEN_TECH_AI: ${{ secrets.YT_TOKEN_TECH_AI }}
+          YT_TOKEN_PSYCH_MINDSET: ${{ secrets.YT_TOKEN_PSYCH_MINDSET }}
+        run: python engine.py --channel 02_PSYCH_MINDSET_CHANNEL --analytics-only
+      - name: Upload learning outputs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: youtube-learning-output-${{ github.run_id }}
+          path: ./output/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Persist learned run history
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: youtube-production-history
+          path: ./run_history.json
+          if-no-files-found: ignore
+          retention-days: 90
