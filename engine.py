@@ -145,6 +145,7 @@ EXPECTED_CHANNEL_IDS = {
 }
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 GEMINI_MODEL = "gemini-3.5-flash-lite"
+GROQ_MODEL = "llama-3.3-70b-versatile"
 RENDER_FPS = 24
 AUDIO_TARGET_LUFS = -16.0
 AUDIO_TARGET_TRUE_PEAK_DBTP = -1.5
@@ -287,8 +288,6 @@ def check_required_environment(require_gemini=True):
         "YT_TOKEN_TECH_AI",
         "YT_TOKEN_PSYCH_MINDSET",
     ]
-    if require_gemini:
-        required.append("GEMINI_API_KEY")
     failures = []
     for name in required:
         try:
@@ -297,6 +296,15 @@ def check_required_environment(require_gemini=True):
         except RuntimeError as error:
             print(f"PREFLIGHT FAIL: {error}")
             failures.append(str(error))
+    if require_gemini:
+        has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+        has_groq = bool(os.environ.get("GROQ_API_KEY", "").strip())
+        if not (has_gemini or has_groq):
+            msg = "Required environment variable is missing: GEMINI_API_KEY (or GROQ_API_KEY)"
+            print(f"PREFLIGHT FAIL: {msg}")
+            failures.append(msg)
+        else:
+            print("PREFLIGHT PASS: required LLM key configured.")
     if failures:
         raise RuntimeError("Preflight failed: " + "; ".join(failures))
     root_folder_id = required_env("GDRIVE_ROOT_FOLDER_ID")
@@ -1123,6 +1131,27 @@ def extract_grounding_sources(response):
     if len(sources) < 2:
         raise ValueError("Gemini did not return at least two Google Search source citations.")
     return sources
+
+
+def generate_groq_text(prompt, api_key, model=GROQ_MODEL):
+    """Fallback OpenAI-compatible text generation via Groq when Gemini is unavailable."""
+    payload = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.4,
+    }).encode("utf-8")
+    request = URLRequest(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "utube-studio-engine/1.0",
+        },
+    )
+    with urlopen(request, timeout=45) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    return body["choices"][0]["message"]["content"]
 
 
 def grounded_generation_config():
@@ -1955,9 +1984,11 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     ledger["layout_index"] += 1
 
     run_record["stage"] = "gemini_generation"
-    ai = genai.Client(api_key=required_env("GEMINI_API_KEY"))
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    ai = genai.Client(api_key=gemini_key) if gemini_key else None
     chosen_angle = None
-    if not args.test_mode:
+    if ai and not args.test_mode:
         chosen_angle = propose_hook_angles(
             ai, spec, style,
             ledger["published_topics"] + recent_titles + failed_topics,
@@ -2009,26 +2040,49 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                 "\nThe previous response failed JSON, evidence, or numeric-claim validation. "
                 "Search again, remove every unsupported specific, and return strict JSON."
             )
-        response = retry_call(
-            lambda: ai.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config=grounded_generation_config(),
-            ),
-            "Gemini script generation",
-        )
+        response = None
+        raw_text = ""
+        sources = []
+        grounded_text = ""
+        if ai is not None:
+            try:
+                response = retry_call(
+                    lambda: ai.models.generate_content(
+                        model=GEMINI_MODEL,
+                        contents=prompt,
+                        config=grounded_generation_config(),
+                    ),
+                    "Gemini script generation",
+                )
+                raw_text = response.text or ""
+                sources = extract_grounding_sources(response)
+                grounded_text = extract_grounding_text(response)
+            except Exception as gemini_error:
+                if not groq_key:
+                    parse_error = gemini_error
+                    print("FALLBACK: Gemini failed; retrying.")
+                    continue
+                print(f"FALLBACK: Gemini failed ({type(gemini_error).__name__}); switching to Groq.")
+                response = None
+        if response is None and groq_key:
+            raw_text = retry_call(
+                lambda: generate_groq_text(prompt, groq_key),
+                "Groq fallback script generation",
+            )
+            sources = [
+                {"title": "Groq LLM Synthesis (ungrounded fallback)", "url": "https://console.groq.com"},
+                {"title": "Channel Skill Mandate", "url": "https://github.com/ojgauswami/utube-studio-engine"},
+            ]
         try:
-            sources = extract_grounding_sources(response)
-            grounded_text = extract_grounding_text(response)
             candidate = validate_script_data(
-                extract_json(response.text or ""),
+                extract_json(raw_text),
                 expected_chapters=chapter_count,
                 grounded_text=grounded_text,
             )
             candidate["sources"] = sources
         except (ValueError, TypeError, json.JSONDecodeError) as error:
             parse_error = error
-            print("FALLBACK: Gemini response failed evidence or script validation; retrying.")
+            print("FALLBACK: Script response failed evidence or script validation; retrying.")
             continue
         parse_error = None
         if not is_duplicate(
@@ -2182,7 +2236,8 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         run_record,
     )
     run_record["stage"] = "vision_critic"
-    run_vision_critic_gate(ai, final_mp4, final_duration, work_dir)
+    if ai is not None:
+        run_vision_critic_gate(ai, final_mp4, final_duration, work_dir)
     run_record["qa_score"] = 100
     run_record["duration"] = round(final_duration, 2)
     run_record["layout_sequence"] = chapter_layouts

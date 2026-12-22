@@ -1102,6 +1102,23 @@ class EngineOutputTests(unittest.TestCase):
             engine.notify_webhook("01_TECH_AI_CHANNEL", "Test Title", "vid-123")
         self.assertEqual(urlopen_mock.call_count, 2)
 
+    def test_groq_fallback_parses_chat_completion_response(self):
+        payload = json.dumps({"choices": [{"message": {"content": '{"ok": true}'}}]}).encode("utf-8")
+
+        class _FakeResp:
+            def read(self):
+                return payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with mock.patch.object(engine, "urlopen", return_value=_FakeResp()):
+            out = engine.generate_groq_text("hello", "gsk-test")
+        self.assertEqual(out, '{"ok": true}')
+
 
 if __name__ == "__main__":
     unittest.main()
