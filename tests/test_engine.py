@@ -1119,6 +1119,15 @@ class EngineOutputTests(unittest.TestCase):
             out = engine.generate_groq_text("hello", "gsk-test")
         self.assertEqual(out, '{"ok": true}')
 
+    def test_has_succeeded_today_prevents_duplicate_recovery_runs(self):
+        runs = [
+            {"channel": "01_TECH_AI_CHANNEL", "date": "2026-12-23", "outcome": "success"},
+            {"channel": "02_PSYCH_MINDSET_CHANNEL", "date": "2026-12-23", "outcome": "failure"},
+        ]
+        self.assertTrue(engine.has_succeeded_today(runs, "01_TECH_AI_CHANNEL", "2026-12-23"))
+        self.assertFalse(engine.has_succeeded_today(runs, "02_PSYCH_MINDSET_CHANNEL", "2026-12-23"))
+        self.assertFalse(engine.has_succeeded_today(runs, "01_TECH_AI_CHANNEL", "2026-12-24"))
+
 
 if __name__ == "__main__":
     unittest.main()

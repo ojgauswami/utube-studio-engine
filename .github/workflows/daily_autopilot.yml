@@ -2,6 +2,10 @@ name: Dual-Channel Daily YouTube Autopilot
 
 on:
   schedule:
+    # Overnight primary production runs (1:00 AM IST & 3:00 AM IST)
+    - cron: "30 19 * * *"
+    - cron: "30 21 * * *"
+    # Morning auto-recovery passes (8:00 AM IST & 10:00 AM IST; skipped if overnight succeeded)
     - cron: "30 2 * * *"
     - cron: "30 4 * * *"
   workflow_dispatch:
@@ -96,16 +100,27 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
+          run_with_retry() {
+            if ! "$@"; then
+              echo "RETRY: first attempt failed; waiting 60s before automatic retry."
+              sleep 60
+              "$@"
+            fi
+          }
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TEST_FLAG=""
             if [ "${{ github.event.inputs.test_mode }}" = "true" ]; then
               TEST_FLAG="--test-mode"
             fi
-            python engine.py --channel "${{ github.event.inputs.channel }}" $TEST_FLAG
+            run_with_retry python engine.py --channel "${{ github.event.inputs.channel }}" $TEST_FLAG
+          elif [ "${{ github.event.schedule }}" = "30 19 * * *" ]; then
+            run_with_retry python engine.py --channel "01_TECH_AI_CHANNEL" --skip-if-done-today
+          elif [ "${{ github.event.schedule }}" = "30 21 * * *" ]; then
+            run_with_retry python engine.py --channel "02_PSYCH_MINDSET_CHANNEL" --skip-if-done-today
           elif [ "${{ github.event.schedule }}" = "30 2 * * *" ]; then
-            python engine.py --channel "01_TECH_AI_CHANNEL"
+            run_with_retry python engine.py --channel "01_TECH_AI_CHANNEL" --skip-if-done-today
           else
-            python engine.py --channel "02_PSYCH_MINDSET_CHANNEL"
+            run_with_retry python engine.py --channel "02_PSYCH_MINDSET_CHANNEL" --skip-if-done-today
           fi
       - name: Upload local production outputs
         if: always()

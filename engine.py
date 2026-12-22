@@ -733,6 +733,16 @@ def is_duplicate(title, history_titles, threshold=0.55):
     )
 
 
+def has_succeeded_today(history_runs, channel_name, today_iso=None):
+    target_date = today_iso or datetime.now(timezone.utc).date().isoformat()
+    return any(
+        run.get("channel") == channel_name
+        and run.get("date") == target_date
+        and run.get("outcome") == "success"
+        for run in history_runs
+    )
+
+
 def select_episode_style(channel_name, history):
     styles = styles_catalog[channel_name]
     same_channel = [
@@ -1962,6 +1972,10 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
         run_history["runs"] = list(by_timestamp.values())
         run_history["runs"].sort(key=lambda item: item.get("started_at_utc", ""))
     prior_runs = run_history.get("runs", [])
+    if getattr(args, "skip_if_done_today", False) and has_succeeded_today(prior_runs, args.channel):
+        print(f"SKIP: {args.channel} already succeeded today; skipping duplicate run.")
+        run_record["stage"] = "skipped_already_done_today"
+        return
     recent_context = history_prompt_context(prior_runs, args.channel)
     style = select_episode_style(args.channel, prior_runs)
     run_record.update({
@@ -2472,6 +2486,11 @@ def main():
     parser.add_argument("--channel", required=True, choices=list(CHANNEL_SPECS))
     parser.add_argument("--test-mode", action="store_true")
     parser.add_argument(
+        "--skip-if-done-today",
+        action="store_true",
+        help="Exit cleanly if this channel already has a successful run recorded today.",
+    )
+    parser.add_argument(
         "--analytics-only",
         action="store_true",
         help="Poll YouTube Analytics and update run history without generating or uploading an episode.",
@@ -2544,7 +2563,10 @@ def main():
             run_record["stage"] = "analytics_only_complete"
         else:
             run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir)
-            run_record["outcome"] = "success"
+            if run_record.get("stage") == "skipped_already_done_today":
+                run_record["outcome"] = "skipped"
+            else:
+                run_record["outcome"] = "success"
     except Exception as error:
         if isinstance(error, PreflightError):
             drive = error.drive
