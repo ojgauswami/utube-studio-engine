@@ -34,16 +34,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for candidate in $(gh run list --workflow daily_autopilot.yml --branch main --limit 20 --json databaseId --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})][].databaseId"); do
-            if ! has_history="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts" --jq '.artifacts | any(.name == "youtube-production-history" and .expired == false)' 2>/dev/null)"; then
-              echo "History lookup warning: could not inspect run ${candidate}; trying an older run."
-              continue
-            fi
-            if [ "$has_history" = "true" ]; then
-              echo "run_id=$candidate" >> "$GITHUB_OUTPUT"
-              echo "Previous history found in run ${candidate}."
-              exit 0
-            fi
+          for workflow in youtube_learning.yml daily_autopilot.yml; do
+            for candidate in $(gh run list --workflow "$workflow" --branch main --limit 20 --json databaseId --jq "[.[] | select(.databaseId != ${GITHUB_RUN_ID})][].databaseId"); do
+              if ! has_history="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${candidate}/artifacts" --jq '.artifacts | any(.name == "youtube-production-history" and .expired == false)' 2>/dev/null)"; then
+                echo "History lookup warning: could not inspect run ${candidate}; trying an older run."
+                continue
+              fi
+              if [ "$has_history" = "true" ]; then
+                echo "run_id=$candidate" >> "$GITHUB_OUTPUT"
+                echo "Previous history found in ${workflow} run ${candidate}."
+                exit 0
+              fi
+            done
           done
           echo "No previous run-history artifact found; starting with empty history."
       - name: Restore previous run history

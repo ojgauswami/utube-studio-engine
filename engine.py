@@ -764,6 +764,7 @@ def history_prompt_context(history, channel_name, limit=10):
             for key in (
                 "title", "style_id", "hook_formula", "pacing_id", "bgm_file",
                 "qa_score", "stage", "failure_reason", "improvement_notes",
+                "youtube_analytics",
             )
             if item.get(key) not in (None, "")
         }

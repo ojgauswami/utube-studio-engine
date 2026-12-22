@@ -59,6 +59,33 @@ class EnginePreflightTests(unittest.TestCase):
         )
         self.assertNotIn("youtube_analytics", history["runs"][1])
 
+    def test_prompt_history_includes_measured_youtube_analytics(self):
+        context = engine.history_prompt_context(
+            [
+                {
+                    "channel": "01_TECH_AI_CHANNEL",
+                    "title": "A useful systems video",
+                    "youtube_analytics": {
+                        "status": "measured",
+                        "views": 125,
+                        "averageViewPercentage": 44.2,
+                    },
+                },
+                {
+                    "channel": "02_PSYCH_MINDSET_CHANNEL",
+                    "title": "Other channel video",
+                    "youtube_analytics": {"status": "measured", "views": 10},
+                },
+            ],
+            "01_TECH_AI_CHANNEL",
+        )
+
+        self.assertEqual(len(context), 1)
+        self.assertEqual(
+            context[0]["youtube_analytics"]["averageViewPercentage"],
+            44.2,
+        )
+
     def test_decodes_raw_and_base64_channel_tokens(self):
         payload = {"refresh_token": "placeholder", "channel_id": "UC_test"}
         raw = json.dumps(payload)
