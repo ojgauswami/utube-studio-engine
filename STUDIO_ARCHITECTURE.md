@@ -224,7 +224,7 @@ The next prompt-generation step must use these measurements alongside run histor
 ### Latest inspected production run
 
 Run [`51020192997`](https://github.com/ojgauswami/utube-studio-engine/actions/runs/51020192997)
-used commit `04fb067`, which predates the current `main` commit `b445a2f`.
+used commit `04fb067`, which predates current `main` commit `844d663`.
 It failed during **preflight**, before Gemini generation, TTS, rendering, or
 YouTube upload. The raised exception was `PreflightError`; both channel tokens
 were missing the required
@@ -235,38 +235,81 @@ was handled as a warning and was not the run-stopping cause. The run's
 artifacts both exist and are not expired.
 
 This run does not verify the newer Drive OAuth or Analytics-history changes
-because it ran the older commit. The current workspace has no local `.env`,
-OAuth client JSON, or credential environment variables. The available GitHub
-CLI session can read run metadata and artifacts but does not have permission
-to manage Actions secrets. Never place tokens in source, logs, or this document.
+because it ran the older commit. At the time this note was updated, the Codespace
+workspace had no `.env`, OAuth client JSON, or credential environment variables.
+The user has an OAuth client file on a separate Windows desktop path, which this
+Codespace cannot access until it is transferred into the workspace. The
+available GitHub CLI session can read run metadata and artifacts but does not
+have permission to manage Actions secrets. Never place tokens in source, logs,
+or this document.
 
 ### Actions taken in the current revision
 
 - Both workflows now pass `GDRIVE_OAUTH_JSON`; personal Drive OAuth takes
   priority over a service account in the engine. Configure that Actions secret
   using the owner-authorized Drive refresh token to use personal Drive storage.
+- The production and learning workflows receive the Drive OAuth secret, and
+  personal Drive OAuth can use the owner's storage; service-account writes to
+  My Drive can fail with `storageQuotaExceeded`.
 - `--analytics-only` no longer requires `GEMINI_API_KEY` and does not invoke
   Gemini generation.
 - Malformed grounded script output now gets one regeneration attempt instead
   of three, limiting avoidable generation spend without relaxing QA checks.
-- These are code/configuration changes only; no live workflow was dispatched,
-  no YouTube upload was attempted, and no external model API was called.
+- Commit `844d663` is pushed to `main`; compilation, workflow YAML parsing, and
+  all 38 unit tests passed. No live workflow was dispatched, no YouTube upload
+  was attempted, and no external model API was called for that change.
 
 ### Remaining account-side requirements and safe order
 
-1. Reauthorize both YouTube channels with `auth_channels.py` so each token
-   includes `youtube.force-ssl` (as well as upload, read, and Analytics scopes).
-   Confirm the handles and channel IDs shown by the helper before accepting.
-2. Ensure the corresponding Actions secrets are updated with those new OAuth
-   payloads. Also add `GDRIVE_OAUTH_JSON` for personal Drive storage. This
-   workspace cannot update Actions secrets because its GitHub credential lacks
-   that permission; credentials are not available locally to complete consent.
-3. Run the Analytics-only workflow first. It checks Drive and channel OAuth,
+1. The OAuth client secret pasted in chat must be treated as exposed. Replace
+   that OAuth client in Google Cloud and download a fresh Desktop-app client
+   JSON. Do not reuse the pasted value or send the replacement to anyone.
+2. From the user's Windows clone at
+   `C:\Users\baps\Desktop\utube-studio-engine`, run `python auth_channels.py`
+   after placing the new file there as `client_secret.json`. The Codespace
+   cannot access that Windows path directly. Approve access for `@lonelead`,
+   then `@factland420-c1v`, then the account that owns `utubeuploda`; confirm
+   each displayed channel handle and ID. The channel tokens need
+   `youtube.force-ssl`, upload, read, and Analytics scopes. The helper saves
+   tokens in a local `.env`; do not commit or share it.
+3. Ensure Actions secrets `YT_TOKEN_TECH_AI`, `YT_TOKEN_PSYCH_MINDSET`, and
+   `GDRIVE_OAUTH_JSON` contain the newly authorized payloads; also verify
+   `GDRIVE_ROOT_FOLDER_ID` and production's `GEMINI_API_KEY`. The service
+   account secret `GDRIVE_SERVICE_ACCOUNT_JSON` is optional when using personal
+   Drive OAuth. The helper can attempt to sync tokens using the user's locally
+   authenticated GitHub CLI; this Codespace's GitHub credential cannot manage
+   Actions secrets. If sync fails, update them in repository Settings → Secrets
+   and variables → Actions. Never send secret values in chat.
+4. Run the Analytics-only workflow first. It checks Drive and channel OAuth,
    makes no Gemini call, and cannot upload a video.
-4. Only after that succeeds, run one-channel production test mode. Test mode is
+5. Only after that succeeds, run one-channel production test mode. Test mode is
    **not** a dry run: it can upload a private scheduled video and consume
    YouTube quota. Verify its artifact and YouTube status before scheduling
    regular production.
+
+### Owner's product goal and current boundary
+
+The intended product is a dependable, low-cost two-channel studio whose episodes
+feel distinct, researched, well-edited, and credible—not repetitive AI slides
+with synthetic narration presented as human. Channel identities, scripts, visual
+layouts, voices, pacing, and music should be deliberately varied, while licensed
+assets, factual grounding, audio/video QA, private-upload safeguards, local
+artifact retention, and measurable audience feedback remain mandatory.
+
+The system already has style/layout rotation, designed thumbnails, voice-first
+audio mixing, grounded Gemini generation, Drive/local artifact handling, and an
+Analytics-to-history feedback path. That is a foundation, not proof of
+human-quality output or automatic growth. Edge TTS remains synthetic; analytics
+are directional and do not yet collect CTR or detailed retention curves. The
+goal is to minimize paid API use without claiming unlimited free generation;
+analytics-only runs avoid Gemini, while production may incur Gemini charges.
+No autonomous agent has permission to change code or publish a learned strategy
+without deterministic QA and explicit gates.
+
+Local data can be shared with this coding session only by opening the relevant
+folder in this VS Code workspace or uploading non-secret files into it. Files on
+the user's Windows desktop are not automatically visible here. Never upload
+`.env`, OAuth client JSON, refresh tokens, API keys, or other credentials.
 
 ### Cost and learning boundaries
 
