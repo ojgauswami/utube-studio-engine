@@ -114,9 +114,8 @@ def authorize_drive(client_secrets):
         authorization_prompt_message=(
             "Open this URL in your browser if it did not open automatically:\n{url}"
         ),
-        prompt="consent",
+        prompt="consent select_account",
         access_type="offline",
-        include_granted_scopes="true",
     )
     if not credentials.refresh_token:
         raise RuntimeError(
@@ -230,14 +229,17 @@ def main():
             "or pass --client-secrets /path/to/client_secret.json."
         )
 
+    os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
     stored = {}
     for channel in CHANNELS:
         payload = authorize_channel(client_secrets, channel)
         stored[channel["env_key"]] = encode_secret(payload)
-        print(f"Verified {channel['handle']} and received its refresh token.")
+        update_env_file(args.env_file, {channel["env_key"]: stored[channel["env_key"]]})
+        print(f"Verified {channel['handle']} and saved its refresh token to {args.env_file.name}.")
     drive_payload = authorize_drive(client_secrets)
     stored["GDRIVE_OAUTH_JSON"] = encode_secret(drive_payload)
-    print("Verified Drive authorization and received its refresh token.")
+    update_env_file(args.env_file, {"GDRIVE_OAUTH_JSON": stored["GDRIVE_OAUTH_JSON"]})
+    print(f"Verified Drive authorization and saved its refresh token to {args.env_file.name}.")
 
     update_env_file(args.env_file, stored)
     print(f"Tokens saved to {args.env_file.resolve()} with owner-only file permissions.")
