@@ -116,6 +116,25 @@ class EnginePreflightTests(unittest.TestCase):
         validate_drive.assert_called_once_with(drive, root)
         self.assertEqual(validate_youtube.call_count, 2)
 
+    def test_analytics_preflight_does_not_require_gemini_api_key(self):
+        token = json.dumps({"refresh_token": "placeholder"})
+        env = {
+            "GDRIVE_ROOT_FOLDER_ID": "drive-folder-id",
+            "GDRIVE_SERVICE_ACCOUNT_JSON": json.dumps({"type": "service_account"}),
+            "YT_TOKEN_TECH_AI": token,
+            "YT_TOKEN_PSYCH_MINDSET": token,
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(engine, "get_drive_service", return_value=object()) as get_drive,
+            mock.patch.object(engine, "validate_drive_root"),
+            mock.patch.object(engine, "validate_youtube_oauth", return_value=True),
+        ):
+            drive, root = engine.preflight(require_gemini=False)
+
+        self.assertIs(drive, get_drive.return_value)
+        self.assertEqual(root, "drive-folder-id")
+
     def test_personal_drive_oauth_credentials_take_priority_over_service_account(self):
         oauth = {
             "client_id": "drive-client",

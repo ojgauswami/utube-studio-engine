@@ -218,3 +218,66 @@ The next prompt-generation step must use these measurements alongside run histor
 - Replacing human judgment with a large unattended agent swarm.
 - Publishing a test or research run on YouTube until OAuth and thumbnail eligibility
   are explicitly verified.
+
+## Verified operational snapshot (2026-12-22)
+
+### Latest inspected production run
+
+Run [`51020192997`](https://github.com/ojgauswami/utube-studio-engine/actions/runs/51020192997)
+used commit `04fb067`, which predates the current `main` commit `b445a2f`.
+It failed during **preflight**, before Gemini generation, TTS, rendering, or
+YouTube upload. The raised exception was `PreflightError`; both channel tokens
+were missing the required
+`https://www.googleapis.com/auth/youtube.force-ssl` scope. The service-account
+Drive write check separately returned HTTP 403 `storageQuotaExceeded`, which
+was handled as a warning and was not the run-stopping cause. The run's
+`youtube-production-output-51020192997` and `youtube-production-history`
+artifacts both exist and are not expired.
+
+This run does not verify the newer Drive OAuth or Analytics-history changes
+because it ran the older commit. The current workspace has no local `.env`,
+OAuth client JSON, or credential environment variables. The available GitHub
+CLI session can read run metadata and artifacts but does not have permission
+to manage Actions secrets. Never place tokens in source, logs, or this document.
+
+### Actions taken in the current revision
+
+- Both workflows now pass `GDRIVE_OAUTH_JSON`; personal Drive OAuth takes
+  priority over a service account in the engine. Configure that Actions secret
+  using the owner-authorized Drive refresh token to use personal Drive storage.
+- `--analytics-only` no longer requires `GEMINI_API_KEY` and does not invoke
+  Gemini generation.
+- Malformed grounded script output now gets one regeneration attempt instead
+  of three, limiting avoidable generation spend without relaxing QA checks.
+- These are code/configuration changes only; no live workflow was dispatched,
+  no YouTube upload was attempted, and no external model API was called.
+
+### Remaining account-side requirements and safe order
+
+1. Reauthorize both YouTube channels with `auth_channels.py` so each token
+   includes `youtube.force-ssl` (as well as upload, read, and Analytics scopes).
+   Confirm the handles and channel IDs shown by the helper before accepting.
+2. Ensure the corresponding Actions secrets are updated with those new OAuth
+   payloads. Also add `GDRIVE_OAUTH_JSON` for personal Drive storage. This
+   workspace cannot update Actions secrets because its GitHub credential lacks
+   that permission; credentials are not available locally to complete consent.
+3. Run the Analytics-only workflow first. It checks Drive and channel OAuth,
+   makes no Gemini call, and cannot upload a video.
+4. Only after that succeeds, run one-channel production test mode. Test mode is
+   **not** a dry run: it can upload a private scheduled video and consume
+   YouTube quota. Verify its artifact and YouTube status before scheduling
+   regular production.
+
+### Cost and learning boundaries
+
+- Analytics-only uses YouTube API quota but no Gemini generation.
+- Production uses grounded Gemini Search and may incur model charges. The
+  generation path permits at most two semantic attempts; transient network
+  retries remain bounded separately.
+- No Groq request was made. A key shared in chat must be considered exposed
+  and revoked; do not copy it into this repository or an unattended workflow.
+- Learning is currently measured through per-video views, watch time, average
+  duration/percentage, likes, comments, and subscriber changes. This is
+  directional context, not proven causal optimization. CTR and detailed
+  retention curves are absent, and the system does not autonomously promote
+  code or publish a learned strategy without QA.

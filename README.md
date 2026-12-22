@@ -52,6 +52,13 @@ but automatic style selection does not yet statistically optimize against them.
 Impressions click-through rate and timestamped audience-retention curves are
 not yet collected.
 
+For personal Google Drive storage, configure the GitHub Actions secret
+`GDRIVE_OAUTH_JSON` with the Drive OAuth refresh-token payload produced by
+`auth_channels.py`. Both production and learning workflows now pass this
+secret to the engine; it takes priority over service-account credentials.
+Service accounts have no personal My Drive quota, so keep
+`GDRIVE_SERVICE_ACCOUNT_JSON` only for Shared Drive use or as a fallback.
+
 See [STUDIO_ARCHITECTURE.md](STUDIO_ARCHITECTURE.md) for the specialist-role
 model and the 30/60/90-day upgrade plan.
 
@@ -59,6 +66,9 @@ The Gemini generation step uses a metered API and may cost money. A no-cost
 target requires replacing it with a locally run model and accepting the slower
 generation and hardware requirements. GitHub-hosted CI availability and quotas
 depend on the account and GitHub's current plan.
+Analytics-only runs do not require or call Gemini. Production generation uses
+grounded Gemini search; malformed output gets at most one regeneration attempt
+to limit avoidable API use while keeping JSON/evidence QA strict.
 
 **Test mode is not a dry run:** it can upload and schedule a real YouTube video.
 Do not manually dispatch production until the tokens, thumbnail eligibility,

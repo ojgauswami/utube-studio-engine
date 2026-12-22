@@ -279,13 +279,14 @@ def execute_with_retry(request, label="Google API request"):
     return retry_call(request.execute, label)
 
 
-def check_required_environment():
-    required = (
+def check_required_environment(require_gemini=True):
+    required = [
         "GDRIVE_ROOT_FOLDER_ID",
-        "GEMINI_API_KEY",
         "YT_TOKEN_TECH_AI",
         "YT_TOKEN_PSYCH_MINDSET",
-    )
+    ]
+    if require_gemini:
+        required.append("GEMINI_API_KEY")
     failures = []
     for name in required:
         try:
@@ -513,8 +514,8 @@ def validate_drive_root(drive, root_folder_id):
     return True
 
 
-def preflight():
-    root_folder_id = check_required_environment()
+def preflight(require_gemini=True):
+    root_folder_id = check_required_environment(require_gemini=require_gemini)
     failures = []
     drive = None
     try:
@@ -1622,7 +1623,7 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     )
     data = None
     parse_error = None
-    for attempt in range(4):
+    for attempt in range(2):
         prompt = f"""You are a careful, evidence-led YouTube explainer writer and researcher.
 Channel Niche: {spec['niche']}
 Storytelling Persona: {style['name']} ({style['style_id']})
@@ -2019,7 +2020,9 @@ def main():
     drive = None
     root_folder_id = os.environ.get("GDRIVE_ROOT_FOLDER_ID", "").strip()
     try:
-        drive, root_folder_id = preflight()
+        drive, root_folder_id = preflight(
+            require_gemini=not args.analytics_only
+        )
         if args.analytics_only:
             history_path = os.path.join(
                 os.path.dirname(os.path.abspath(__file__)), "run_history.json"
