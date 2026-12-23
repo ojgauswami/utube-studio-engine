@@ -2061,7 +2061,7 @@ def propose_hook_angles(ai, spec, style, avoid_titles, recent_context, github_to
             f"Persona: {style['name']} | Hook formula: {style['hook_formula']}\n"
             f"Strictly avoid similarity to: {avoid_titles[-25:]}\n"
             f"Recent analytics context: {json.dumps(recent_context[-5:], ensure_ascii=True)}\n"
-            'Return ONLY JSON: {"angles": [{"title": "...", "angle": "...", "curiosity_score": 1-10}]}.'
+            'Return ONLY JSON: {"angles": [{"title": "punchy title under 65 chars", "angle": "...", "curiosity_score": 8}]}.'
         )
         raw = ""
         if ai is not None:
