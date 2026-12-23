@@ -142,9 +142,9 @@ def build_motion_html(
   function layoutContent(active, index, visualLayout) {{
     const heading=escapeHtml(active.heading);
     const takeaway=escapeHtml(active.takeaway);
-    const shortTakeaway=escapeHtml(compact(active.takeaway,7));
-    const previous=escapeHtml(compact(CHAPTERS[Math.max(0,index-1)]?.heading || "Opening idea",4));
-    const next=escapeHtml(compact(CHAPTERS[Math.min(CHAPTERS.length-1,index+1)]?.heading || "Closing idea",4));
+    const shortTakeaway=escapeHtml(active.takeaway);
+    const previous=escapeHtml(CHAPTERS[Math.max(0,index-1)]?.heading || "Opening idea");
+    const next=escapeHtml(CHAPTERS[Math.min(CHAPTERS.length-1,index+1)]?.heading || "Closing idea");
     if (visualLayout === "kinetic_hook") return `<div class="hook-rule"></div><div class="hook-title">${{heading}}<small>${{shortTakeaway}}</small></div>`;
     if (visualLayout === "timeline_progression") return `<div class="timeline"><span class="timeline-runner"></span></div><div class="point" style="left:9%">${{previous}}</div><div class="point" style="right:9%">${{next}}</div>`;
     if (visualLayout === "data_callout") {{
