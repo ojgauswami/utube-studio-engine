@@ -1965,7 +1965,7 @@ def run_quality_gates(
     folder_is_locked, audio_duration, thumbnail_path, publish_iso, run_record=None,
 ):
     final_duration = media_duration(final_mp4)
-    min_duration = 25 if test_mode else 240
+    min_duration = 25 if test_mode else 180
     probe = ffprobe_json(final_mp4)
     video_stream = next(
         (stream for stream in probe.get("streams", []) if stream.get("codec_type") == "video"),
@@ -2317,8 +2317,8 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                     grounded_text=grounded_text,
                 )
                 total_words = sum(len(c["narration"].split()) for c in candidate["chapters"])
-                if not args.test_mode and total_words < 480:
-                    raise ValueError(f"Narration too short for full episode ({total_words} words < 480).")
+                if not args.test_mode and total_words < 580:
+                    raise ValueError(f"Narration too short for full episode ({total_words} words < 580).")
                 candidate["sources"] = sources
             except (ValueError, TypeError, json.JSONDecodeError) as error:
                 parse_error = error
