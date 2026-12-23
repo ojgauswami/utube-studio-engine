@@ -1204,8 +1204,18 @@ class EngineOutputTests(unittest.TestCase):
             chapter_brolls=["file:///tmp/ch0.img"],
         )
         self.assertIn("gsap.min.js", html_out)
+        self.assertIn("three.min.js", html_out)
         self.assertIn("CHAPTER_BROLLS", html_out)
         self.assertIn('class="word', html_out)
+
+    def test_manim_scene_script_generates_valid_python_syntax(self):
+        import manim_scenes
+        src = manim_scenes.build_manim_scene_script(
+            [{"heading": "Node Flow", "takeaway": "Data moves cleanly"}],
+            engine.CHANNEL_SPECS["01_TECH_AI_CHANNEL"]["theme"],
+        )
+        compile(src, "manim_motion.py", "exec")
+        self.assertIn("StudioMotionScene", src)
 
 
 if __name__ == "__main__":

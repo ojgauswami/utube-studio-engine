@@ -70,9 +70,12 @@ jobs:
       - name: Install cloud rendering dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          sudo apt-get install -y -qq ffmpeg libcairo2-dev libpango1.0-dev pkg-config
           pip install -q -r requirements.txt
           playwright install chromium --with-deps
+      - name: Install ManimCE vector motion engine (optional)
+        continue-on-error: true
+        run: pip install -q manim
       - name: Cache and prepare Kokoro Apache-2.0 voice (optional)
         continue-on-error: true
         uses: actions/cache@v4

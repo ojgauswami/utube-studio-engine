@@ -44,6 +44,7 @@ def build_motion_html(
 <head>
 <meta charset="UTF-8">
 <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js" defer></script>
 <style>
   * {{ box-sizing:border-box; margin:0; padding:0; }}
   body {{ width:1920px; height:1080px; overflow:hidden; background:{bg}; color:{text}; font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }}
@@ -56,8 +57,8 @@ def build_motion_html(
   .layout {{ font-size:17px; opacity:.72; letter-spacing:2px; text-transform:uppercase; padding:8px 16px; border:1px solid rgba(255,255,255,.14); border-radius:999px; background:rgba(0,0,0,.35); }}
   .stage {{ position:absolute; left:72px; right:72px; top:138px; bottom:176px; display:grid; grid-template-columns:1.05fr .95fr; gap:52px; align-items:center; z-index:2; }}
   .chapter {{ display:inline-block; color:{accent}; font-size:19px; font-weight:800; letter-spacing:3px; padding:6px 14px; border-radius:8px; background:{accent}18; border:1px solid {accent}44; }}
-  .heading {{ margin-top:20px; font-size:60px; line-height:1.1; font-weight:900; letter-spacing:-1.5px; text-shadow:0 8px 30px rgba(0,0,0,.6); }}
-  .takeaway {{ margin-top:26px; max-width:820px; padding:18px 24px; border-left:5px solid {accent}; background:linear-gradient(90deg, rgba(255,255,255,.06), transparent); border-radius:0 14px 14px 0; font-size:29px; line-height:1.45; opacity:.94; }}
+  .heading {{ margin-top:20px; font-size:clamp(38px, 3.1vw, 58px); line-height:1.1; font-weight:900; letter-spacing:-1.5px; text-shadow:0 8px 30px rgba(0,0,0,.6); }}
+  .takeaway {{ margin-top:26px; max-width:820px; padding:18px 24px; border-left:5px solid {accent}; background:linear-gradient(90deg, rgba(255,255,255,.06), transparent); border-radius:0 14px 14px 0; font-size:clamp(22px, 1.5vw, 29px); line-height:1.45; opacity:.94; }}
   .visual {{ height:610px; border:1px solid rgba(255,255,255,.16); border-radius:28px; background:radial-gradient(circle at 50% 35%,{accent}22,rgba(0,0,0,.55) 68%); box-shadow:0 28px 90px rgba(0,0,0,.62), inset 0 1px 0 rgba(255,255,255,.12); position:relative; overflow:hidden; }}
   .visual-tag {{ position:absolute; top:20px; right:24px; font-family:{"'JetBrains Mono', monospace" if is_tech else "inherit"}; font-size:14px; letter-spacing:2px; color:{accent}; opacity:.75; text-transform:uppercase; }}
   .kpi {{ position:absolute; left:48px; right:48px; top:120px; text-align:center; }}
@@ -71,7 +72,7 @@ def build_motion_html(
   .broll {{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.22; filter:saturate(.75) contrast(1.1); }}
   .svg-layer {{ position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }}
   .layout-architecture_flowchart #layoutContent {{ display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:24px; padding:56px 36px 36px; }}
-  .layout-architecture_flowchart .node {{ position:relative; width:100%; height:100%; max-height:220px; padding:18px; border:2px solid {accent}; border-radius:18px; background:linear-gradient(145deg,{accent}24,rgba(0,0,0,.65)); box-shadow:0 14px 40px rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; text-align:center; font-size:22px; line-height:1.25; font-weight:800; overflow:hidden; }}
+  .layout-architecture_flowchart .node {{ position:relative; width:100%; height:100%; max-height:220px; padding:18px; border:2px solid {accent}; border-radius:18px; background:linear-gradient(145deg,{accent}24,rgba(0,0,0,.65)); box-shadow:0 14px 40px rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; text-align:center; font-size:clamp(18px, 1.15vw, 22px); line-height:1.25; font-weight:800; }}
   .layout-architecture_flowchart .node-c {{ grid-column:1 / span 2; justify-self:center; width:70%; }}
   .layout-split_comparison #layoutContent {{ display:grid; grid-template-columns:1fr 1fr; gap:24px; padding:56px 32px 36px; }}
   .layout-split_comparison .left,.layout-split_comparison .right {{ position:relative; width:100%; height:100%; padding:24px; border-radius:22px; background:linear-gradient(180deg,{accent}1a,rgba(0,0,0,.45)); border:1px solid {accent}44; display:flex; flex-direction:column; gap:14px; align-items:center; justify-content:center; text-align:center; font-size:26px; line-height:1.3; font-weight:800; overflow:hidden; }}
@@ -92,6 +93,7 @@ def build_motion_html(
 </style>
 </head>
 <body>
+  <canvas id="threeBg" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.42;z-index:0;"></canvas>
   {broll_element}
   <img id="chapterBackdrop" class="backdrop-img" style="display:none" alt="">
   <div class="vignette"></div>
@@ -110,6 +112,27 @@ def build_motion_html(
   const WORDS = {words_json};
   const CHAPTER_LAYOUTS = {chapter_layouts_json};
   const CHAPTER_BROLLS = {chapter_brolls_json};
+  const IS_TECH = {"true" if is_tech else "false"};
+  let _threeScene = null, _threeCam = null, _threeRend = null, _threeMesh = null;
+  function ensureThree(t) {{
+    if (!window.THREE) return;
+    if (!_threeScene) {{
+      const canvas = document.getElementById("threeBg");
+      _threeRend = new THREE.WebGLRenderer({{ canvas, alpha: true, antialias: true }});
+      _threeRend.setSize(1920, 1080, false);
+      _threeScene = new THREE.Scene();
+      _threeCam = new THREE.PerspectiveCamera(50, 1920 / 1080, 0.1, 100);
+      _threeCam.position.z = 6;
+      const geo = IS_TECH ? new THREE.IcosahedronGeometry(2.1, 2) : new THREE.TorusKnotGeometry(1.4, 0.35, 96, 16);
+      const mat = new THREE.MeshBasicMaterial({{ color: "{accent}", wireframe: true, transparent: true, opacity: 0.28 }});
+      _threeMesh = new THREE.Mesh(geo, mat);
+      _threeMesh.position.x = 1.6;
+      _threeScene.add(_threeMesh);
+    }}
+    _threeMesh.rotation.y = t * 0.22;
+    _threeMesh.rotation.x = t * 0.12;
+    _threeRend.render(_threeScene, _threeCam);
+  }}
   const LAYOUTS = ["kinetic_hook","split_comparison","architecture_flowchart","timeline_progression","data_callout","closing_punchline"];
   const TOTAL_DUR = CHAPTERS.length ? CHAPTERS[CHAPTERS.length-1].end : 60;
   const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, char => ({{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}}[char]));
@@ -133,6 +156,7 @@ def build_motion_html(
     return `<div class="step step-1">${{previous}}</div><div class="step step-2">${{heading}}</div><div class="step step-3">${{next}}</div>`;
   }}
   window.updateFrame = function(t) {{
+    ensureThree(t);
     const pct = Math.min(100, Math.max(0, t/TOTAL_DUR*100));
     document.getElementById("progress").style.width=pct+"%";
     let active=CHAPTERS[0], index=0;

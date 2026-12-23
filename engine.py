@@ -28,6 +28,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from playwright.sync_api import sync_playwright
 
+from manim_scenes import render_manim_broll
 from templates import build_banner_html, build_motion_html, build_shorts_html, build_thumbnail_html
 
 IST = pytz.timezone("Asia/Kolkata")
@@ -2428,7 +2429,9 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
             file.write(download_bytes(drive, broll_match["id"]))
         print(f"B-ROLL PASS: using Drive Colab/manual override {broll_match['name']}.")
     else:
-        broll_path = fetch_stock_clip(data["title"], work_dir)
+        broll_path = render_manim_broll(chapters_timed, spec["theme"], work_dir)
+        if not broll_path:
+            broll_path = fetch_stock_clip(data["title"], work_dir)
     chapter_brolls = fetch_chapter_brolls(chapters_timed, work_dir)
     with open(html_path, "w") as file:
         file.write(
