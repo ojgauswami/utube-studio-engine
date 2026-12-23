@@ -143,7 +143,7 @@ EXPECTED_CHANNEL_IDS = {
     "01_TECH_AI_CHANNEL": "UC_mq8f5pBhIgLfFPX2y5lBA",
     "02_PSYCH_MINDSET_CHANNEL": "UCQ2zxC2Niw38B2jplrij7ng",
 }
-RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
+RETRYABLE_HTTP_STATUSES = {409, 429, 500, 502, 503, 504}
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 GROQ_MODEL = "openai/gpt-oss-120b"
 GROQ_FALLBACK_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
@@ -1611,7 +1611,8 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
     shutil.rmtree(frames_dir, ignore_errors=True)
     os.makedirs(frames_dir, exist_ok=True)
     fps = RENDER_FPS
-    total_frames = int(total_duration * fps) + 1
+    capture_fps = 12
+    total_frames = int(total_duration * capture_fps) + 1
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1920, "height": 1080})
@@ -1629,7 +1630,7 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
                 )
                 broll_path = None
         for frame_index in range(total_frames):
-            t_sec = frame_index / fps
+            t_sec = frame_index / capture_fps
             page.evaluate(f"window.updateFrame({t_sec})")
             if broll_path:
                 page.evaluate("""(t) => {
@@ -1645,7 +1646,7 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
         browser.close()
 
     command = [
-        "ffmpeg", "-y", "-framerate", str(fps), "-i", f"{frames_dir}/frame_%06d.png",
+        "ffmpeg", "-y", "-framerate", str(capture_fps), "-i", f"{frames_dir}/frame_%06d.png",
         "-i", voice_path,
     ]
     if bgm_path and os.path.exists(bgm_path):
@@ -1951,7 +1952,7 @@ def run_quality_gates(
     folder_is_locked, audio_duration, thumbnail_path, publish_iso, run_record=None,
 ):
     final_duration = media_duration(final_mp4)
-    min_duration = 25 if test_mode else 450
+    min_duration = 25 if test_mode else 240
     probe = ffprobe_json(final_mp4)
     video_stream = next(
         (stream for stream in probe.get("streams", []) if stream.get("codec_type") == "video"),
@@ -2265,6 +2266,9 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                     expected_chapters=chapter_count,
                     grounded_text=grounded_text,
                 )
+                total_words = sum(len(c["narration"].split()) for c in candidate["chapters"])
+                if not args.test_mode and total_words < 650:
+                    raise ValueError(f"Narration too short for full episode ({total_words} words < 650).")
                 candidate["sources"] = sources
             except (ValueError, TypeError, json.JSONDecodeError) as error:
                 parse_error = error

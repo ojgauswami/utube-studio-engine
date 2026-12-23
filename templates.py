@@ -70,21 +70,25 @@ def build_motion_html(
   .progress {{ position:absolute; left:0; bottom:0; height:8px; background:linear-gradient(90deg,{accent},{text}); width:0%; z-index:4; box-shadow:0 0 18px {accent}; }}
   .broll {{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.22; filter:saturate(.75) contrast(1.1); }}
   .svg-layer {{ position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }}
-  .layout-architecture_flowchart .node {{ position:absolute; width:290px; min-height:104px; padding:16px; border:2px solid {accent}; border-radius:18px; background:linear-gradient(145deg,{accent}24,rgba(0,0,0,.65)); box-shadow:0 14px 40px rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; text-align:center; font-size:24px; font-weight:800; }}
-  .layout-architecture_flowchart .node-a {{ left:68px; top:140px; }} .layout-architecture_flowchart .node-b {{ right:68px; top:140px; }} .layout-architecture_flowchart .node-c {{ left:50%; bottom:74px; transform:translateX(-50%); width:360px; }}
-  .layout-split_comparison .left,.layout-split_comparison .right {{ position:absolute; top:110px; bottom:70px; width:42%; padding:28px; border-radius:22px; background:linear-gradient(180deg,{accent}1a,rgba(0,0,0,.45)); border:1px solid {accent}44; display:flex; flex-direction:column; gap:16px; align-items:center; justify-content:center; text-align:center; font-size:30px; font-weight:800; }}
-  .layout-split_comparison .left {{ left:5%; }} .layout-split_comparison .right {{ right:5%; border-color:rgba(255,255,255,.22); }}
-  .layout-split_comparison small {{ font-size:15px; letter-spacing:3px; color:{accent}; }}
-  .layout-kinetic_hook .hook-title {{ position:absolute; inset:90px 56px; display:grid; place-items:center; text-align:center; font-size:74px; line-height:1.05; font-weight:950; color:{accent}; text-shadow:0 12px 44px #000; }}
-  .layout-kinetic_hook .hook-title small {{ display:block; margin-top:20px; font-size:28px; color:{text}; opacity:.88; font-weight:700; }}
+  .layout-architecture_flowchart #layoutContent {{ display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:24px; padding:56px 36px 36px; }}
+  .layout-architecture_flowchart .node {{ position:relative; width:100%; height:100%; max-height:220px; padding:18px; border:2px solid {accent}; border-radius:18px; background:linear-gradient(145deg,{accent}24,rgba(0,0,0,.65)); box-shadow:0 14px 40px rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; text-align:center; font-size:22px; line-height:1.25; font-weight:800; overflow:hidden; }}
+  .layout-architecture_flowchart .node-c {{ grid-column:1 / span 2; justify-self:center; width:70%; }}
+  .layout-split_comparison #layoutContent {{ display:grid; grid-template-columns:1fr 1fr; gap:24px; padding:56px 32px 36px; }}
+  .layout-split_comparison .left,.layout-split_comparison .right {{ position:relative; width:100%; height:100%; padding:24px; border-radius:22px; background:linear-gradient(180deg,{accent}1a,rgba(0,0,0,.45)); border:1px solid {accent}44; display:flex; flex-direction:column; gap:14px; align-items:center; justify-content:center; text-align:center; font-size:26px; line-height:1.3; font-weight:800; overflow:hidden; }}
+  .layout-split_comparison .right {{ border-color:rgba(255,255,255,.22); }}
+  .layout-split_comparison small {{ font-size:14px; letter-spacing:3px; color:{accent}; }}
+  .layout-kinetic_hook .hook-title {{ position:absolute; inset:64px 44px; display:grid; place-items:center; text-align:center; font-size:64px; line-height:1.08; font-weight:950; color:{accent}; text-shadow:0 12px 44px #000; overflow:hidden; }}
+  .layout-kinetic_hook .hook-title small {{ display:block; margin-top:18px; font-size:26px; color:{text}; opacity:.88; font-weight:700; }}
   .layout-kinetic_hook .hook-rule {{ position:absolute; left:16%; right:16%; top:50%; height:4px; background:{accent}; opacity:.35; box-shadow:0 0 28px {accent}; }}
   .layout-timeline_progression .timeline {{ position:absolute; left:10%; right:10%; top:50%; height:6px; background:linear-gradient(90deg,{accent}30,{accent}); border-radius:4px; }}
-  .layout-timeline_progression .point {{ position:absolute; top:calc(50% - 56px); width:180px; min-height:104px; padding:12px; border-radius:20px; background:{accent}; color:{bg}; display:grid; place-items:center; text-align:center; font-size:21px; font-weight:900; box-shadow:0 14px 36px rgba(0,0,0,.5); }}
+  .layout-timeline_progression .point {{ position:absolute; top:calc(50% - 52px); width:200px; min-height:96px; max-height:130px; padding:12px; border-radius:20px; background:{accent}; color:{bg}; display:grid; place-items:center; text-align:center; font-size:20px; line-height:1.2; font-weight:900; box-shadow:0 14px 36px rgba(0,0,0,.5); overflow:hidden; }}
   .layout-timeline_progression .timeline-runner {{ position:absolute; left:0; top:-11px; width:28px; height:28px; border-radius:50%; background:{text}; border:4px solid {accent}; box-shadow:0 0 26px {accent}; }}
-  .layout-closing_punchline .closing {{ position:absolute; inset:90px 64px; display:grid; place-items:center; text-align:center; font-size:58px; line-height:1.14; font-weight:900; }}
-  .layout-closing_punchline .closing::after {{ content:""; position:absolute; left:24%; right:24%; bottom:16%; height:6px; background:{accent}; box-shadow:0 0 34px {accent}; border-radius:6px; }}
-  .step {{ position:absolute; width:64%; min-height:102px; left:18%; padding:16px 24px; border:2px solid {accent}; border-radius:18px; background:rgba(0,0,0,.52); display:flex; align-items:center; justify-content:center; text-align:center; font-size:26px; font-weight:800; }}
-  .step-1 {{ top:96px; }} .step-2 {{ top:248px; background:{accent}20; }} .step-3 {{ top:400px; }}
+  .layout-closing_punchline .closing {{ position:absolute; inset:64px 48px; display:grid; place-items:center; text-align:center; font-size:48px; line-height:1.18; font-weight:900; overflow:hidden; }}
+  .layout-closing_punchline .closing::after {{ content:""; position:absolute; left:24%; right:24%; bottom:12%; height:6px; background:{accent}; box-shadow:0 0 34px {accent}; border-radius:6px; }}
+  #layoutContent {{ position:absolute; inset:0; }}
+  .layout-step_blueprint #layoutContent,.layout-case_study_timeline #layoutContent,.layout-data_curve_graph #layoutContent {{ display:flex; flex-direction:column; justify-content:center; gap:22px; padding:56px 56px 36px; }}
+  .step {{ position:relative; width:100%; min-height:96px; max-height:136px; padding:14px 22px; border:2px solid {accent}; border-radius:18px; background:rgba(0,0,0,.52); display:flex; align-items:center; justify-content:center; text-align:center; font-size:24px; line-height:1.25; font-weight:800; overflow:hidden; }}
+  .step-2 {{ background:{accent}20; }}
 </style>
 </head>
 <body>
@@ -166,7 +170,7 @@ def build_motion_html(
     document.getElementById("takeaway").textContent=active.takeaway;
     const local=Math.min(1,Math.max(0,(t-active.start)/Math.max(1,active.end-active.start)));
     const nodes=document.querySelectorAll("#layoutContent .node,#layoutContent .point,#layoutContent .step");
-    nodes.forEach((node,i)=>{{const phase=(t*1.1+i*.8)%(Math.PI*2);const anchor=node.classList.contains("node-c")?"translateX(-50%) ":"";node.style.transform=anchor+"translateY("+Math.sin(phase)*8+"px) scale("+(0.99+Math.cos(phase)*.015)+")";}});
+    nodes.forEach((node,i)=>{{const phase=(t*1.1+i*.8)%(Math.PI*2);node.style.transform="translateY("+Math.sin(phase)*4+"px)";}});
     const runner=document.querySelector("#layoutContent .timeline-runner");
     if(runner) runner.style.left=(local*96)+"%";
     const activeWords=WORDS.filter(word=>word.start>=active.start && word.end<=active.end);
