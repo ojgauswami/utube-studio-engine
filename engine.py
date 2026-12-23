@@ -890,6 +890,49 @@ def choose_bgm_track(files, mood, history):
     return random.choice(preferred or unused)
 
 
+def fetch_chapter_brolls(chapters, output_dir):
+    """Fetch a unique zero-key Openverse CC0 image per chapter for Ken Burns motion."""
+    uris = []
+    seen_urls = set()
+    for idx, chapter in enumerate(chapters[:6]):
+        query = f"{chapter.get('heading', '')} {chapter.get('takeaway', '')}".strip()[:80]
+        uri = None
+        if query:
+            try:
+                request = URLRequest(
+                    "https://api.openverse.org/v1/images/"
+                    f"?q={quote_plus(query)}&license=cc0,pdm&page_size=5",
+                    headers={"User-Agent": "utube-studio-engine/1.0"},
+                )
+                with urlopen(request, timeout=10) as response:
+                    results = json.loads(response.read()).get("results", [])
+                image_url = next(
+                    (
+                        item.get("url")
+                        for item in results
+                        if isinstance(item.get("url"), str)
+                        and item["url"].startswith(("https://", "http://"))
+                        and item["url"] not in seen_urls
+                    ),
+                    None,
+                )
+                if image_url:
+                    seen_urls.add(image_url)
+                    img_path = os.path.join(output_dir, f"broll_ch_{idx}.img")
+                    with urlopen(URLRequest(image_url, headers={"User-Agent": "utube-studio-engine/1.0"}), timeout=15) as resp:
+                        data = resp.read(10_000_001)
+                        if data and len(data) <= 10_000_000:
+                            with open(img_path, "wb") as target:
+                                target.write(data)
+                            uri = Path(img_path).resolve().as_uri()
+            except Exception:
+                uri = None
+        uris.append(uri)
+    if any(uris):
+        print(f"B-ROLL PASS: prepared {sum(1 for u in uris if u)} per-chapter CC0 backdrops.")
+    return uris
+
+
 def _fetch_openverse_broll(query, output_dir):
     """Fetch a zero-key CC0/public-domain image from Openverse and animate a Ken Burns clip."""
     try:
@@ -2358,13 +2401,38 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     run_record["stage"] = "visual_scene_preparation"
     html_path = os.path.join(work_dir, "04_motion_scene.html")
     chapter_layouts = build_chapter_layout_plan(chapters_timed, style)
-    broll_path = fetch_stock_clip(data["title"], work_dir)
+    broll_override_id = find_or_create_folder(drive, "broll_override", ch_folder_id)
+    broll_overrides = execute_with_retry(
+        drive.files().list(
+            q=f"'{broll_override_id}' in parents and trashed=false",
+            fields="files(id,name)",
+            supportsAllDrives=True, includeItemsFromAllDrives=True,
+        ),
+        "Check Drive Colab B-roll override",
+    ).get("files", [])
+    broll_match = next(
+        (
+            item for item in broll_overrides
+            if item.get("name", "").lower().startswith(data["slug"].lower())
+            and item.get("name", "").lower().endswith((".mp4", ".mov", ".webm"))
+        ),
+        None,
+    )
+    if broll_match:
+        broll_path = os.path.join(work_dir, f"override_{broll_match['name']}")
+        with open(broll_path, "wb") as file:
+            file.write(download_bytes(drive, broll_match["id"]))
+        print(f"B-ROLL PASS: using Drive Colab/manual override {broll_match['name']}.")
+    else:
+        broll_path = fetch_stock_clip(data["title"], work_dir)
+    chapter_brolls = fetch_chapter_brolls(chapters_timed, work_dir)
     with open(html_path, "w") as file:
         file.write(
             build_motion_html(
                 data, chapters_timed, spec["theme"], layout, spec["label"],
                 whisper_words, chapter_layouts, style["name"],
                 Path(broll_path).resolve().as_uri() if broll_path else None,
+                chapter_brolls=chapter_brolls,
             )
         )
 

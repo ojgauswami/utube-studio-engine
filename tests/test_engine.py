@@ -1161,6 +1161,52 @@ class EngineOutputTests(unittest.TestCase):
             with mock.patch.object(engine.subprocess, "run"):
                 engine.run_vision_critic_gate(ai, "final.mp4", 30.0, tmp)
 
+    def test_fetch_chapter_brolls_returns_unique_per_chapter_uris(self):
+        api_1 = json.dumps({"results": [{"url": "https://example.org/a.jpg"}]}).encode("utf-8")
+        api_2 = json.dumps({"results": [{"url": "https://example.org/a.jpg"}, {"url": "https://example.org/b.jpg"}]}).encode("utf-8")
+
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body
+
+            def read(self, *_args):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        chapters = [
+            {"heading": "First", "takeaway": "Alpha"},
+            {"heading": "Second", "takeaway": "Beta"},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                engine,
+                "urlopen",
+                side_effect=[_FakeResp(api_1), _FakeResp(b"imgA"), _FakeResp(api_2), _FakeResp(b"imgB")],
+            ):
+                uris = engine.fetch_chapter_brolls(chapters, tmp)
+        self.assertEqual(len(uris), 2)
+        self.assertTrue(all(u and u.startswith("file://") for u in uris))
+        self.assertNotEqual(uris[0], uris[1])
+
+    def test_motion_html_includes_gsap_and_active_word_captions(self):
+        html_out = build_motion_html(
+            {"title": "Test Title"},
+            [{"heading": "H1", "takeaway": "T1", "narration": "Hello world", "start": 0.0, "end": 5.0}],
+            {"bg": "#0A0E17", "accent": "#00F5D4", "text": "#F8FAFC"},
+            "architecture_flowchart",
+            "TECH & AI WORKFLOWS",
+            [{"word": "Hello", "start": 0.1, "end": 0.5}],
+            chapter_brolls=["file:///tmp/ch0.img"],
+        )
+        self.assertIn("gsap.min.js", html_out)
+        self.assertIn("CHAPTER_BROLLS", html_out)
+        self.assertIn('class="word', html_out)
+
 
 if __name__ == "__main__":
     unittest.main()
