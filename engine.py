@@ -1621,7 +1621,7 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
     shutil.rmtree(frames_dir, ignore_errors=True)
     os.makedirs(frames_dir, exist_ok=True)
     fps = RENDER_FPS
-    capture_fps = 12
+    capture_fps = 6
     total_frames = int(total_duration * capture_fps) + 1
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -1652,11 +1652,11 @@ def render_1080p_video(html_path, voice_path, bgm_path, out_mp4, total_duration,
                       }
                     }
                   }""", t_sec)
-            page.screenshot(path=f"{frames_dir}/frame_{frame_index:06d}.png")
+            page.screenshot(path=f"{frames_dir}/frame_{frame_index:06d}.jpg", type="jpeg", quality=88)
         browser.close()
 
     command = [
-        "ffmpeg", "-y", "-framerate", str(capture_fps), "-i", f"{frames_dir}/frame_%06d.png",
+        "ffmpeg", "-y", "-framerate", str(capture_fps), "-i", f"{frames_dir}/frame_%06d.jpg",
         "-i", voice_path,
     ]
     if bgm_path and os.path.exists(bgm_path):
@@ -1698,18 +1698,17 @@ def render_shorts_clip(chapter, theme, channel_label, voice_wav, bgm_path, out_m
     frames_dir = os.path.join(work_dir, "short_frames")
     shutil.rmtree(frames_dir, ignore_errors=True)
     os.makedirs(frames_dir, exist_ok=True)
-    fps = RENDER_FPS
-    total_frames = int(duration * fps) + 1
+    total_frames = int(duration * 6) + 1
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1080, "height": 1920})
         page.goto(f"file://{os.path.abspath(html_path)}")
         for frame_index in range(total_frames):
-            page.evaluate(f"window.updateFrame({frame_index / fps})")
-            page.screenshot(path=f"{frames_dir}/frame_{frame_index:06d}.png")
+            page.evaluate(f"window.updateFrame({frame_index / 6})")
+            page.screenshot(path=f"{frames_dir}/frame_{frame_index:06d}.jpg", type="jpeg", quality=88)
         browser.close()
     command = [
-        "ffmpeg", "-y", "-framerate", str(fps), "-i", f"{frames_dir}/frame_%06d.png",
+        "ffmpeg", "-y", "-framerate", "6", "-i", f"{frames_dir}/frame_%06d.jpg",
         "-i", short_wav,
     ]
     if bgm_path and os.path.exists(bgm_path):
@@ -2226,10 +2225,10 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                         f"\nYour previous title(s) {duplicate_titles} were rejected as duplicates. "
                         "Choose a completely different topic and angle."
                     )
-                else:
+                elif parse_error:
                     prompt += (
-                        "\nThe previous response failed JSON, evidence, or numeric-claim validation. "
-                        "Search again, remove every unsupported specific, and return strict JSON."
+                        f"\nThe previous response failed validation with: {parse_error}. "
+                        "Fix that exact issue (write all numbers as words, keep all required JSON keys, and meet the word count)."
                     )
             response = None
             raw_text = ""
