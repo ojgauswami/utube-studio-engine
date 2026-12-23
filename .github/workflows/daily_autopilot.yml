@@ -28,6 +28,7 @@ on:
 permissions:
   actions: read
   contents: read
+  models: read
 
 jobs:
   produce-and-schedule:
@@ -91,6 +92,7 @@ jobs:
           fi
       - name: Run autonomous studio pipeline
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GDRIVE_OAUTH_JSON: ${{ secrets.GDRIVE_OAUTH_JSON }}

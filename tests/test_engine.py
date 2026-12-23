@@ -1053,7 +1053,7 @@ class EngineOutputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for idx in range(3):
                 with open(os.path.join(tmp, f"critic_frame_{idx}.jpg"), "wb") as f:
-                    f.write(b"jpg")
+                    f.write(b"x" * 5000)
             with mock.patch.object(engine.subprocess, "run"):
                 with self.assertRaisesRegex(RuntimeError, "Vision Critic rejected"):
                     engine.run_vision_critic_gate(ai, "final.mp4", 30.0, tmp)
@@ -1133,6 +1133,33 @@ class EngineOutputTests(unittest.TestCase):
             {"channel": "01_TECH_AI_CHANNEL", "date": "2026-12-23", "outcome": "research_staged"},
         ]
         self.assertFalse(engine.has_succeeded_today(runs, "01_TECH_AI_CHANNEL", "2026-12-23"))
+
+    def test_github_models_generation_parses_openai_compatible_response(self):
+        payload = json.dumps({"choices": [{"message": {"content": '{"title": "Test"}'}}]}).encode("utf-8")
+
+        class _FakeResp:
+            def read(self):
+                return payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with mock.patch.object(engine, "urlopen", return_value=_FakeResp()):
+            out = engine.generate_github_models_text("hello", "gh-tok")
+        self.assertEqual(out, '{"title": "Test"}')
+
+    def test_vision_critic_gate_falls_back_gracefully_on_api_429(self):
+        ai = mock.Mock()
+        ai.models.generate_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx in range(3):
+                with open(os.path.join(tmp, f"critic_frame_{idx}.jpg"), "wb") as f:
+                    f.write(b"x" * 5000)
+            with mock.patch.object(engine.subprocess, "run"):
+                engine.run_vision_critic_gate(ai, "final.mp4", 30.0, tmp)
 
 
 if __name__ == "__main__":
