@@ -729,7 +729,7 @@ def save_output_file(source_path, output_dir, output_name=None):
     return target_path
 
 
-def is_duplicate(title, history_titles, threshold=0.55):
+def is_duplicate(title, history_titles, threshold=0.72):
     return any(
         difflib.SequenceMatcher(None, title.lower(), old.lower()).ratio() >= threshold
         for old in history_titles
