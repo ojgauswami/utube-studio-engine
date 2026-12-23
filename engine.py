@@ -2184,7 +2184,8 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
         )
         data = None
         parse_error = None
-        for attempt in range(2):
+        duplicate_titles = []
+        for attempt in range(3):
             prompt = f"""You are a careful, evidence-led YouTube explainer writer and researcher.
 Channel Niche: {spec['niche']}
 Channel Skill Mandate:
@@ -2220,10 +2221,16 @@ Return ONLY valid JSON with keys:
 Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry, testament, realm, game-changer.
 Do not return markdown fences or commentary. All JSON strings must be properly escaped."""
             if attempt:
-                prompt += (
-                    "\nThe previous response failed JSON, evidence, or numeric-claim validation. "
-                    "Search again, remove every unsupported specific, and return strict JSON."
-                )
+                if duplicate_titles:
+                    prompt += (
+                        f"\nYour previous title(s) {duplicate_titles} were rejected as duplicates. "
+                        "Choose a completely different topic and angle."
+                    )
+                else:
+                    prompt += (
+                        "\nThe previous response failed JSON, evidence, or numeric-claim validation. "
+                        "Search again, remove every unsupported specific, and return strict JSON."
+                    )
             response = None
             raw_text = ""
             sources = []
@@ -2286,10 +2293,11 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                 continue
             parse_error = None
             if not is_duplicate(
-                candidate["title"], ledger["published_topics"] + recent_titles + failed_topics
+                candidate["title"], ledger["published_topics"] + recent_titles + failed_topics + duplicate_titles
             ):
                 data = candidate
                 break
+            duplicate_titles.append(candidate["title"])
         if not data:
             if parse_error:
                 raise RuntimeError(

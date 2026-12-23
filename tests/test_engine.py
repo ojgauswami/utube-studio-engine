@@ -1204,7 +1204,7 @@ class EngineOutputTests(unittest.TestCase):
             chapter_brolls=["file:///tmp/ch0.img"],
         )
         self.assertIn("gsap.min.js", html_out)
-        self.assertIn("three.min.js", html_out)
+        self.assertIn("svgAmbient", html_out)
         self.assertIn("CHAPTER_BROLLS", html_out)
         self.assertIn('class="word', html_out)
 

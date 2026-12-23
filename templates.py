@@ -44,7 +44,6 @@ def build_motion_html(
 <head>
 <meta charset="UTF-8">
 <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js" defer></script>
 <style>
   * {{ box-sizing:border-box; margin:0; padding:0; }}
   body {{ width:1920px; height:1080px; overflow:hidden; background:{bg}; color:{text}; font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }}
@@ -93,7 +92,7 @@ def build_motion_html(
 </style>
 </head>
 <body>
-  <canvas id="threeBg" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.42;z-index:0;"></canvas>
+  <svg id="svgAmbient" class="svg-ambient" viewBox="0 0 1920 1080" style="position:absolute;inset:0;width:100%;height:100%;opacity:0.35;z-index:0;pointer-events:none;"></svg>
   {broll_element}
   <img id="chapterBackdrop" class="backdrop-img" style="display:none" alt="">
   <div class="vignette"></div>
@@ -113,25 +112,28 @@ def build_motion_html(
   const CHAPTER_LAYOUTS = {chapter_layouts_json};
   const CHAPTER_BROLLS = {chapter_brolls_json};
   const IS_TECH = {"true" if is_tech else "false"};
-  let _threeScene = null, _threeCam = null, _threeRend = null, _threeMesh = null;
-  function ensureThree(t) {{
-    if (!window.THREE) return;
-    if (!_threeScene) {{
-      const canvas = document.getElementById("threeBg");
-      _threeRend = new THREE.WebGLRenderer({{ canvas, alpha: true, antialias: true }});
-      _threeRend.setSize(1920, 1080, false);
-      _threeScene = new THREE.Scene();
-      _threeCam = new THREE.PerspectiveCamera(50, 1920 / 1080, 0.1, 100);
-      _threeCam.position.z = 6;
-      const geo = IS_TECH ? new THREE.IcosahedronGeometry(2.1, 2) : new THREE.TorusKnotGeometry(1.4, 0.35, 96, 16);
-      const mat = new THREE.MeshBasicMaterial({{ color: "{accent}", wireframe: true, transparent: true, opacity: 0.28 }});
-      _threeMesh = new THREE.Mesh(geo, mat);
-      _threeMesh.position.x = 1.6;
-      _threeScene.add(_threeMesh);
+  function ensureAmbient(t) {{
+    const svg = document.getElementById("svgAmbient");
+    if (!svg) return;
+    if (!svg.dataset.init) {{
+      svg.dataset.init = "1";
+      let shapes = "";
+      for (let i = 0; i < 14; i++) {{
+        const cx = 140 + ((i * 293) % 1640);
+        const cy = 120 + ((i * 197) % 840);
+        const r = 18 + (i % 5) * 14;
+        shapes += IS_TECH
+          ? `<rect class="amb" data-i="${{i}}" x="${{cx}}" y="${{cy}}" width="${{r}}" height="${{r}}" rx="4" fill="none" stroke="{accent}" stroke-width="1.5" opacity="0.45"/>`
+          : `<circle class="amb" data-i="${{i}}" cx="${{cx}}" cy="${{cy}}" r="${{r}}" fill="none" stroke="{accent}" stroke-width="1.5" opacity="0.4"/>`;
+      }}
+      svg.innerHTML = shapes;
     }}
-    _threeMesh.rotation.y = t * 0.22;
-    _threeMesh.rotation.x = t * 0.12;
-    _threeRend.render(_threeScene, _threeCam);
+    svg.querySelectorAll(".amb").forEach((el, idx) => {{
+      const dx = Math.sin(t * 0.6 + idx) * 18;
+      const dy = Math.cos(t * 0.5 + idx * 0.7) * 14;
+      const rot = (t * 14 + idx * 25) % 360;
+      el.setAttribute("transform", `translate(${{dx.toFixed(1)}} ${{dy.toFixed(1)}}) rotate(${{rot.toFixed(1)}} 960 540)`);
+    }});
   }}
   const LAYOUTS = ["kinetic_hook","split_comparison","architecture_flowchart","timeline_progression","data_callout","closing_punchline"];
   const TOTAL_DUR = CHAPTERS.length ? CHAPTERS[CHAPTERS.length-1].end : 60;
@@ -156,7 +158,7 @@ def build_motion_html(
     return `<div class="step step-1">${{previous}}</div><div class="step step-2">${{heading}}</div><div class="step step-3">${{next}}</div>`;
   }}
   window.updateFrame = function(t) {{
-    ensureThree(t);
+    ensureAmbient(t);
     const pct = Math.min(100, Math.max(0, t/TOTAL_DUR*100));
     document.getElementById("progress").style.width=pct+"%";
     let active=CHAPTERS[0], index=0;
