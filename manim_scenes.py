@@ -12,8 +12,8 @@ def build_manim_scene_script(chapters, theme):
     text_color = theme["text"]
     items = [
         {
-            "heading": (c.get("heading") or "Insight")[:42],
-            "takeaway": (c.get("takeaway") or "")[:72],
+            "heading": (c.get("heading") or "Insight").strip()[:42] or "Insight",
+            "takeaway": (c.get("takeaway") or "Key mechanism").strip()[:72] or "Key mechanism",
         }
         for c in chapters[:4]
     ]

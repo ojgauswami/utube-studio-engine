@@ -2049,7 +2049,7 @@ def run_quality_gates(
     return final_duration
 
 
-def propose_hook_angles(ai, spec, style, avoid_titles, recent_context):
+def propose_hook_angles(ai, spec, style, avoid_titles, recent_context, github_token="", groq_key=""):
     """Harness2 Inner Loop (Propose -> Probe -> Compose): pick the strongest non-duplicate angle."""
     try:
         prompt = (
@@ -2057,13 +2057,33 @@ def propose_hook_angles(ai, spec, style, avoid_titles, recent_context):
             f"Persona: {style['name']} | Hook formula: {style['hook_formula']}\n"
             f"Strictly avoid similarity to: {avoid_titles[-25:]}\n"
             f"Recent analytics context: {json.dumps(recent_context[-5:], ensure_ascii=True)}\n"
-            'Return ONLY JSON array of 3 objects: [{"title": "...", "angle": "...", "curiosity_score": 1-10}].'
+            'Return ONLY JSON: {"angles": [{"title": "...", "angle": "...", "curiosity_score": 1-10}]}.'
         )
-        response = retry_call(
-            lambda: ai.models.generate_content(model=GEMINI_MODEL, contents=prompt),
-            "Harness2 Propose-Probe angles",
-        )
-        candidates = extract_json(response.text or "[]")
+        raw = ""
+        if ai is not None:
+            try:
+                response = retry_call(
+                    lambda: ai.models.generate_content(model=GEMINI_MODEL, contents=prompt),
+                    "Harness2 Propose-Probe angles",
+                )
+                raw = response.text or ""
+            except Exception:
+                raw = ""
+        if not raw and github_token:
+            try:
+                raw = retry_call(
+                    lambda: generate_github_models_text(prompt, github_token),
+                    "Harness2 GitHub Models angles",
+                )
+            except Exception:
+                raw = ""
+        if not raw and groq_key:
+            raw = retry_call(
+                lambda: generate_groq_text(prompt, groq_key),
+                "Harness2 Groq angles",
+            )
+        parsed = extract_json(raw or "{}")
+        candidates = parsed.get("angles", parsed) if isinstance(parsed, dict) else parsed
         if not isinstance(candidates, list):
             return None
         valid = []
@@ -2170,11 +2190,13 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
         github_token = os.environ.get("GITHUB_TOKEN", "").strip()
         ai = genai.Client(api_key=gemini_key) if gemini_key else None
         chosen_angle = None
-        if ai and not args.test_mode:
+        if not args.test_mode and (ai is not None or github_token or groq_key):
             chosen_angle = propose_hook_angles(
                 ai, spec, style,
                 ledger["published_topics"] + recent_titles + failed_topics,
                 recent_context,
+                github_token=github_token,
+                groq_key=groq_key,
             )
         chapter_count = style["chapter_count"]
         word_target = (
@@ -2277,8 +2299,16 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                         "Gemini ungrounded fallback generation",
                     )
             try:
+                parsed_candidate = extract_json(raw_text)
+                if isinstance(parsed_candidate, dict) and isinstance(parsed_candidate.get("chapters"), list):
+                    for ch in parsed_candidate["chapters"]:
+                        if isinstance(ch, dict):
+                            if ch.get("kpi_value") is None:
+                                ch["kpi_value"] = ""
+                            if ch.get("kpi_label") is None:
+                                ch["kpi_label"] = ""
                 candidate = validate_script_data(
-                    extract_json(raw_text),
+                    parsed_candidate,
                     expected_chapters=chapter_count,
                     grounded_text=grounded_text,
                 )
