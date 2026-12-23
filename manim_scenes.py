@@ -6,17 +6,10 @@ from pathlib import Path
 
 
 def build_manim_scene_script(chapters, theme):
-    """Build a standalone ManimCE Python script for vector motion graphics."""
+    """Build a pure-geometry ManimCE Python script (no text, so foreground UI never overlaps)."""
     bg = theme["bg"]
     accent = theme["accent"]
-    text_color = theme["text"]
-    items = [
-        {
-            "heading": (c.get("heading") or "Insight").strip()[:42] or "Insight",
-            "takeaway": (c.get("takeaway") or "Key mechanism").strip()[:72] or "Key mechanism",
-        }
-        for c in chapters[:4]
-    ]
+    count = max(2, min(4, len(chapters)))
     return textwrap.dedent(f"""
         from manim import *
 
@@ -24,32 +17,30 @@ def build_manim_scene_script(chapters, theme):
 
         class StudioMotionScene(Scene):
             def construct(self):
-                items = {items!r}
                 accent = "{accent}"
-                txt_col = "{text_color}"
                 grid = NumberPlane(
-                    background_line_style={{"stroke_color": accent, "stroke_opacity": 0.12, "stroke_width": 1}}
+                    background_line_style={{"stroke_color": accent, "stroke_opacity": 0.14, "stroke_width": 1}}
                 )
                 self.add(grid)
-                for idx, item in enumerate(items):
-                    box = RoundedRectangle(corner_radius=0.25, width=8.5, height=3.2, color=accent, fill_opacity=0.14)
-                    title = Text(item["heading"], font_size=34, color=accent, weight=BOLD).move_to(box.get_top() + DOWN * 0.85)
-                    sub = Text(item["takeaway"], font_size=22, color=txt_col).scale_to_fit_width(min(7.6, max(2.0, len(item["takeaway"]) * 0.14))).next_to(title, DOWN, buff=0.4)
-                    grp = VGroup(box, title, sub)
+                for idx in range({count}):
                     if idx % 2 == 0:
                         bars = VGroup(*[
-                            Rectangle(width=0.45, height=0.6 + ((i + idx) % 4) * 0.45, color=accent, fill_opacity=0.65)
-                            for i in range(5)
-                        ]).arrange(RIGHT, buff=0.25, aligned_edge=DOWN).to_edge(DOWN, buff=0.6)
-                        self.play(Create(box), Write(title), FadeIn(sub, shift=UP * 0.2), LaggedStart(*[GrowFromEdge(b, DOWN) for b in bars], lag_ratio=0.1), run_time=1.4)
-                        self.wait(0.8)
-                        self.play(FadeOut(grp), FadeOut(bars), run_time=0.5)
+                            Rectangle(width=0.55, height=0.8 + ((i + idx) % 4) * 0.65, color=accent, fill_opacity=0.45)
+                            for i in range(6)
+                        ]).arrange(RIGHT, buff=0.35, aligned_edge=DOWN).shift(RIGHT * 2.2 + DOWN * 0.4)
+                        ring = Circle(radius=1.6, color=accent, stroke_opacity=0.35).shift(LEFT * 3.2)
+                        self.play(Create(ring), LaggedStart(*[GrowFromEdge(b, DOWN) for b in bars], lag_ratio=0.1), run_time=1.3)
+                        self.wait(0.7)
+                        self.play(FadeOut(ring), FadeOut(bars), run_time=0.4)
                     else:
-                        nodes = VGroup(*[Circle(radius=0.35, color=accent, fill_opacity=0.3) for _ in range(3)]).arrange(RIGHT, buff=1.8).to_edge(DOWN, buff=0.8)
-                        arrows = VGroup(Arrow(nodes[0].get_right(), nodes[1].get_left(), color=accent), Arrow(nodes[1].get_right(), nodes[2].get_left(), color=accent))
-                        self.play(Create(box), Write(title), FadeIn(sub), Create(nodes), GrowArrow(arrows[0]), GrowArrow(arrows[1]), run_time=1.4)
-                        self.wait(0.8)
-                        self.play(FadeOut(grp), FadeOut(nodes), FadeOut(arrows), run_time=0.5)
+                        nodes = VGroup(*[Circle(radius=0.42, color=accent, fill_opacity=0.25) for _ in range(3)]).arrange(RIGHT, buff=2.1).shift(RIGHT * 1.4)
+                        arrows = VGroup(
+                            Arrow(nodes[0].get_right(), nodes[1].get_left(), color=accent),
+                            Arrow(nodes[1].get_right(), nodes[2].get_left(), color=accent),
+                        )
+                        self.play(Create(nodes), GrowArrow(arrows[0]), GrowArrow(arrows[1]), run_time=1.3)
+                        self.wait(0.7)
+                        self.play(FadeOut(nodes), FadeOut(arrows), run_time=0.4)
     """).strip() + "\n"
 
 
@@ -83,8 +74,8 @@ def render_manim_broll(chapters, theme, work_dir):
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         if os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 0:
-            print("MANIM PASS: rendered real vector motion-graphics B-roll.")
+            print("MANIM PASS: rendered pure vector motion-graphics B-roll.")
             return out_mp4
     except Exception as error:
-        print(f"MANIM INFO: vector motion render skipped ({type(error).__name__}); using GSAP+Three.js layer.")
+        print(f"MANIM INFO: vector motion render skipped ({type(error).__name__}); using GSAP+SVG layer.")
     return None
