@@ -2145,6 +2145,7 @@ Research requirement: use Google Search and base factual claims on the retrieved
 Never invent a real incident, repository, person, quote, date, pull request, benchmark, statistic, or outcome.
 If the sources do not establish a specific case, explain the general concept and label any example as hypothetical.
 Avoid exact numbers, dates, IDs, percentages, and performance claims unless a source directly supports them.
+Spell out general counts as words (e.g. "three", "five") and do NOT put digits (0-9) in title, description, or narration unless that exact number appears verbatim in the retrieved sources.
 Use a versioned product name only when Search results confirm that exact product/version.
 For each chapter, set "kpi_value" and "kpi_label" to empty strings unless the source directly supports a meaningful metric.
 Write narration as one natural spoken script: conversational, clear, restrained, and not theatrical or ominous.
