@@ -1282,11 +1282,15 @@ def generate_groq_text(prompt, api_key, model=GROQ_MODEL):
     models = [model] + [m for m in GROQ_FALLBACK_MODELS if m != model]
     last_error = None
     for candidate_model in models:
-        payload = json.dumps({
+        body_dict = {
             "model": candidate_model,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.4,
-        }).encode("utf-8")
+            "max_tokens": 4096,
+        }
+        if "json" in prompt.lower():
+            body_dict["response_format"] = {"type": "json_object"}
+        payload = json.dumps(body_dict).encode("utf-8")
         request = URLRequest(
             "https://api.groq.com/openai/v1/chat/completions",
             data=payload,
