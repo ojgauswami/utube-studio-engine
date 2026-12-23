@@ -2191,8 +2191,9 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                     print(f"FALLBACK: Gemini Search failed ({type(gemini_error).__name__}); trying free web sources + fallback LLMs.")
                     response = None
             if not raw_text:
-                topic_hint = (chosen_angle or {}).get("title") or spec["niche"]
-                sources, grounded_text = fetch_free_web_sources(args.channel, topic_hint)
+                angle_text = (chosen_angle or {}).get("angle") or ""
+                topic_hint = f"{angle_text} {spec['label']}".strip() or spec["niche"]
+                sources, grounded_text = fetch_free_web_sources(args.channel, topic_hint[:120])
                 enriched_prompt = f"{prompt}\n\nVerified reference context:\n{grounded_text}"
                 if github_token:
                     try:
