@@ -2663,6 +2663,43 @@ def notify_webhook(channel_name, title, video_id):
             print(f"NOTIFY WARN: Discord alert skipped ({type(error).__name__}).")
 
 
+def notify_failure(channel_name, stage, root_cause):
+    """Send an optional failure alert to Telegram or Discord without masking the exception."""
+    message = (
+        f"[utube-studio-engine] Run failed\n"
+        f"Channel: {channel_name}\n"
+        f"Stage: {stage}\n"
+        f"Error: {str(root_cause)[:500]}"
+    )
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    tg_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    discord_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if tg_token and tg_chat:
+        try:
+            payload = json.dumps({"chat_id": tg_chat, "text": message}).encode("utf-8")
+            req = URLRequest(
+                f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(req, timeout=10):
+                pass
+        except Exception:
+            pass
+    if discord_url:
+        try:
+            payload = json.dumps({"content": message}).encode("utf-8")
+            req = URLRequest(
+                discord_url,
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "utube-studio-engine/1.0"},
+            )
+            with urlopen(req, timeout=10):
+                pass
+        except Exception:
+            pass
+
+
 def _safe_failure_message(error):
     message = f"{type(error).__name__}: {error}"
     for name in (
@@ -2864,6 +2901,8 @@ def main():
             root_folder_id = error.root_folder_id
         run_record["root_cause"] = _safe_failure_message(error)
         run_record["failure_reason"] = run_record["root_cause"]
+        if not args.analytics_only:
+            notify_failure(args.channel, run_record.get("stage", "unknown"), run_record["root_cause"])
         raise
     finally:
         run_record["duration_seconds"] = round(time.monotonic() - started, 2)
