@@ -2,10 +2,12 @@ name: Dual-Channel Daily YouTube Autopilot
 
 on:
   schedule:
-    # Overnight primary production runs (1:00 AM IST & 3:00 AM IST)
-    - cron: "30 19 * * *"
-    - cron: "30 21 * * *"
-    # Morning auto-recovery passes (8:00 AM IST & 10:00 AM IST; skipped if overnight succeeded)
+    # Stage 1: Midnight deep research & storyboard staging (12:30 AM IST)
+    - cron: "0 19 * * *"
+    # Stage 2: Early-morning edit, render & private upload (4:30 AM IST & 5:30 AM IST)
+    - cron: "0 23 * * *"
+    - cron: "0 0 * * *"
+    # Stage 3: Morning auto-recovery passes (8:00 AM IST & 10:00 AM IST; skipped if Stage 2 succeeded)
     - cron: "30 2 * * *"
     - cron: "30 4 * * *"
   workflow_dispatch:
@@ -113,14 +115,17 @@ jobs:
               TEST_FLAG="--test-mode"
             fi
             run_with_retry python engine.py --channel "${{ github.event.inputs.channel }}" $TEST_FLAG
-          elif [ "${{ github.event.schedule }}" = "30 19 * * *" ]; then
-            run_with_retry python engine.py --channel "01_TECH_AI_CHANNEL" --skip-if-done-today
-          elif [ "${{ github.event.schedule }}" = "30 21 * * *" ]; then
-            run_with_retry python engine.py --channel "02_PSYCH_MINDSET_CHANNEL" --skip-if-done-today
+          elif [ "${{ github.event.schedule }}" = "0 19 * * *" ]; then
+            run_with_retry python engine.py --channel "01_TECH_AI_CHANNEL" --research-only
+            run_with_retry python engine.py --channel "02_PSYCH_MINDSET_CHANNEL" --research-only
+          elif [ "${{ github.event.schedule }}" = "0 23 * * *" ]; then
+            run_with_retry python engine.py --channel "01_TECH_AI_CHANNEL" --produce-from-research --skip-if-done-today
+          elif [ "${{ github.event.schedule }}" = "0 0 * * *" ]; then
+            run_with_retry python engine.py --channel "02_PSYCH_MINDSET_CHANNEL" --produce-from-research --skip-if-done-today
           elif [ "${{ github.event.schedule }}" = "30 2 * * *" ]; then
-            run_with_retry python engine.py --channel "01_TECH_AI_CHANNEL" --skip-if-done-today
+            run_with_retry python engine.py --channel "01_TECH_AI_CHANNEL" --produce-from-research --skip-if-done-today
           else
-            run_with_retry python engine.py --channel "02_PSYCH_MINDSET_CHANNEL" --skip-if-done-today
+            run_with_retry python engine.py --channel "02_PSYCH_MINDSET_CHANNEL" --produce-from-research --skip-if-done-today
           fi
       - name: Upload local production outputs
         if: always()

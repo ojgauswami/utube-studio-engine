@@ -1128,6 +1128,12 @@ class EngineOutputTests(unittest.TestCase):
         self.assertFalse(engine.has_succeeded_today(runs, "02_PSYCH_MINDSET_CHANNEL", "2026-12-23"))
         self.assertFalse(engine.has_succeeded_today(runs, "01_TECH_AI_CHANNEL", "2026-12-24"))
 
+    def test_stage2_allows_research_only_staged_outcome_without_blocking_production(self):
+        runs = [
+            {"channel": "01_TECH_AI_CHANNEL", "date": "2026-12-23", "outcome": "research_staged"},
+        ]
+        self.assertFalse(engine.has_succeeded_today(runs, "01_TECH_AI_CHANNEL", "2026-12-23"))
+
 
 if __name__ == "__main__":
     unittest.main()

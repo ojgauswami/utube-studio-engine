@@ -1997,26 +1997,43 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
     layout = spec["layouts"][ledger["layout_index"] % len(spec["layouts"])]
     ledger["layout_index"] += 1
 
-    run_record["stage"] = "gemini_generation"
-    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-    ai = genai.Client(api_key=gemini_key) if gemini_key else None
-    chosen_angle = None
-    if ai and not args.test_mode:
-        chosen_angle = propose_hook_angles(
-            ai, spec, style,
-            ledger["published_topics"] + recent_titles + failed_topics,
-            recent_context,
+    research_filename = f"staged_research_{args.channel}.json"
+    staged_data = None
+    if getattr(args, "produce_from_research", False):
+        staged_payload, _ = download_json_from_drive(drive, research_filename, brand_id, {})
+        if (
+            isinstance(staged_payload, dict)
+            and staged_payload.get("date") == datetime.now(timezone.utc).date().isoformat()
+            and isinstance(staged_payload.get("data"), dict)
+        ):
+            staged_data = staged_payload["data"]
+            style = staged_payload.get("style") or style
+            layout = staged_payload.get("layout") or layout
+            print(f"STAGE 2: loaded overnight research for {args.channel} ({staged_data.get('title')}).")
+
+    if staged_data is not None:
+        data = staged_data
+    else:
+        run_record["stage"] = "gemini_generation"
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+        ai = genai.Client(api_key=gemini_key) if gemini_key else None
+        chosen_angle = None
+        if ai and not args.test_mode:
+            chosen_angle = propose_hook_angles(
+                ai, spec, style,
+                ledger["published_topics"] + recent_titles + failed_topics,
+                recent_context,
+            )
+        chapter_count = style["chapter_count"]
+        word_target = (
+            f"130 words ({chapter_count} concise chapters)"
+            if args.test_mode else f"1350 words ({chapter_count} detailed chapters)"
         )
-    chapter_count = style["chapter_count"]
-    word_target = (
-        f"130 words ({chapter_count} concise chapters)"
-        if args.test_mode else f"1350 words ({chapter_count} detailed chapters)"
-    )
-    data = None
-    parse_error = None
-    for attempt in range(2):
-        prompt = f"""You are a careful, evidence-led YouTube explainer writer and researcher.
+        data = None
+        parse_error = None
+        for attempt in range(2):
+            prompt = f"""You are a careful, evidence-led YouTube explainer writer and researcher.
 Channel Niche: {spec['niche']}
 Channel Skill Mandate:
 {load_channel_skill(args.channel)}
@@ -2049,67 +2066,68 @@ Return ONLY valid JSON with keys:
 - Each source-supported idea must be attributable to Google Search grounding; do not make up citations.
 Each takeaway is one punchy sentence under 110 chars. Never use: delve, tapestry, testament, realm, game-changer.
 Do not return markdown fences or commentary. All JSON strings must be properly escaped."""
-        if attempt:
-            prompt += (
-                "\nThe previous response failed JSON, evidence, or numeric-claim validation. "
-                "Search again, remove every unsupported specific, and return strict JSON."
-            )
-        response = None
-        raw_text = ""
-        sources = []
-        grounded_text = ""
-        if ai is not None:
-            try:
-                response = retry_call(
-                    lambda: ai.models.generate_content(
-                        model=GEMINI_MODEL,
-                        contents=prompt,
-                        config=grounded_generation_config(),
-                    ),
-                    "Gemini script generation",
+            if attempt:
+                prompt += (
+                    "\nThe previous response failed JSON, evidence, or numeric-claim validation. "
+                    "Search again, remove every unsupported specific, and return strict JSON."
                 )
-                raw_text = response.text or ""
-                sources = extract_grounding_sources(response)
-                grounded_text = extract_grounding_text(response)
-            except Exception as gemini_error:
-                if not groq_key:
-                    parse_error = gemini_error
-                    print("FALLBACK: Gemini failed; retrying.")
-                    continue
-                print(f"FALLBACK: Gemini failed ({type(gemini_error).__name__}); switching to Groq.")
-                response = None
-        if response is None and groq_key:
-            raw_text = retry_call(
-                lambda: generate_groq_text(prompt, groq_key),
-                "Groq fallback script generation",
-            )
-            sources = [
-                {"title": "Groq LLM Synthesis (ungrounded fallback)", "url": "https://console.groq.com"},
-                {"title": "Channel Skill Mandate", "url": "https://github.com/ojgauswami/utube-studio-engine"},
-            ]
-        try:
-            candidate = validate_script_data(
-                extract_json(raw_text),
-                expected_chapters=chapter_count,
-                grounded_text=grounded_text,
-            )
-            candidate["sources"] = sources
-        except (ValueError, TypeError, json.JSONDecodeError) as error:
-            parse_error = error
-            print("FALLBACK: Script response failed evidence or script validation; retrying.")
-            continue
-        parse_error = None
-        if not is_duplicate(
-            candidate["title"], ledger["published_topics"] + recent_titles + failed_topics
-        ):
-            data = candidate
-            break
-    if not data:
-        if parse_error:
-            raise RuntimeError(
-                f"QA-ABORT: Gemini failed to return valid script JSON after fallback attempts: {parse_error}"
-            ) from parse_error
-        raise RuntimeError("QA-ABORT: Could not generate a unique non-duplicate topic.")
+            response = None
+            raw_text = ""
+            sources = []
+            grounded_text = ""
+            if ai is not None:
+                try:
+                    response = retry_call(
+                        lambda: ai.models.generate_content(
+                            model=GEMINI_MODEL,
+                            contents=prompt,
+                            config=grounded_generation_config(),
+                        ),
+                        "Gemini script generation",
+                    )
+                    raw_text = response.text or ""
+                    sources = extract_grounding_sources(response)
+                    grounded_text = extract_grounding_text(response)
+                except Exception as gemini_error:
+                    if not groq_key:
+                        parse_error = gemini_error
+                        print("FALLBACK: Gemini failed; retrying.")
+                        continue
+                    print(f"FALLBACK: Gemini failed ({type(gemini_error).__name__}); switching to Groq.")
+                    response = None
+            if response is None and groq_key:
+                raw_text = retry_call(
+                    lambda: generate_groq_text(prompt, groq_key),
+                    "Groq fallback script generation",
+                )
+                sources = [
+                    {"title": "Groq LLM Synthesis (ungrounded fallback)", "url": "https://console.groq.com"},
+                    {"title": "Channel Skill Mandate", "url": "https://github.com/ojgauswami/utube-studio-engine"},
+                ]
+            try:
+                candidate = validate_script_data(
+                    extract_json(raw_text),
+                    expected_chapters=chapter_count,
+                    grounded_text=grounded_text,
+                )
+                candidate["sources"] = sources
+            except (ValueError, TypeError, json.JSONDecodeError) as error:
+                parse_error = error
+                print("FALLBACK: Script response failed evidence or script validation; retrying.")
+                continue
+            parse_error = None
+            if not is_duplicate(
+                candidate["title"], ledger["published_topics"] + recent_titles + failed_topics
+            ):
+                data = candidate
+                break
+        if not data:
+            if parse_error:
+                raise RuntimeError(
+                    f"QA-ABORT: Gemini failed to return valid script JSON after fallback attempts: {parse_error}"
+                ) from parse_error
+            raise RuntimeError("QA-ABORT: Could not generate a unique non-duplicate topic.")
+
     run_record["title"] = data["title"]
     thumbnail_layout = episode_thumbnail_layout(
         style["thumbnail_layout"], data["chapters"]
@@ -2120,6 +2138,29 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     with open(script_local, "w", encoding="utf-8") as file:
         json.dump(data, file, indent=2)
     save_output_file(script_local, output_dir, "metadata.json")
+
+    if getattr(args, "research_only", False):
+        staged_local = os.path.join(work_dir, research_filename)
+        with open(staged_local, "w", encoding="utf-8") as file:
+            json.dump(
+                {
+                    "date": datetime.now(timezone.utc).date().isoformat(),
+                    "channel": args.channel,
+                    "style": style,
+                    "layout": layout,
+                    "data": data,
+                },
+                file,
+                indent=2,
+            )
+        _, staged_id = download_json_from_drive(drive, research_filename, brand_id, {})
+        upload_or_update_file(
+            drive, staged_local, research_filename, brand_id, "application/json", staged_id
+        )
+        save_output_file(staged_local, output_dir, research_filename)
+        run_record["stage"] = "research_only_complete"
+        print(f"STAGE 1 PASS: saved overnight research for {args.channel} ({data['title']}).")
+        return
 
     run_record["stage"] = "tts"
     chapters_timed = [
@@ -2252,6 +2293,11 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
     run_record["stage"] = "vision_critic"
     if ai is not None:
         run_vision_critic_gate(ai, final_mp4, final_duration, work_dir)
+    elif staged_data is not None and os.environ.get("GEMINI_API_KEY", "").strip():
+        run_vision_critic_gate(
+            genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip()),
+            final_mp4, final_duration, work_dir,
+        )
     run_record["qa_score"] = 100
     run_record["duration"] = round(final_duration, 2)
     run_record["layout_sequence"] = chapter_layouts
@@ -2491,6 +2537,16 @@ def main():
         help="Exit cleanly if this channel already has a successful run recorded today.",
     )
     parser.add_argument(
+        "--research-only",
+        action="store_true",
+        help="Stage 1: run research and script generation only and stage storyboard to Drive.",
+    )
+    parser.add_argument(
+        "--produce-from-research",
+        action="store_true",
+        help="Stage 2: render, QA, and upload using today's staged research if available.",
+    )
+    parser.add_argument(
         "--analytics-only",
         action="store_true",
         help="Poll YouTube Analytics and update run history without generating or uploading an episode.",
@@ -2565,6 +2621,8 @@ def main():
             run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir)
             if run_record.get("stage") == "skipped_already_done_today":
                 run_record["outcome"] = "skipped"
+            elif run_record.get("stage") == "research_only_complete":
+                run_record["outcome"] = "research_staged"
             else:
                 run_record["outcome"] = "success"
     except Exception as error:
