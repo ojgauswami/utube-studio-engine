@@ -145,7 +145,8 @@ EXPECTED_CHANNEL_IDS = {
 }
 RETRYABLE_HTTP_STATUSES = {429, 500, 502, 503, 504}
 GEMINI_MODEL = "gemini-3.5-flash-lite"
-GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_FALLBACK_MODELS = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
 RENDER_FPS = 24
 AUDIO_TARGET_LUFS = -16.0
 AUDIO_TARGET_TRUE_PEAK_DBTP = -1.5
@@ -1144,24 +1145,34 @@ def extract_grounding_sources(response):
 
 
 def generate_groq_text(prompt, api_key, model=GROQ_MODEL):
-    """Fallback OpenAI-compatible text generation via Groq when Gemini is unavailable."""
-    payload = json.dumps({
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.4,
-    }).encode("utf-8")
-    request = URLRequest(
-        "https://api.groq.com/openai/v1/chat/completions",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-            "User-Agent": "utube-studio-engine/1.0",
-        },
-    )
-    with urlopen(request, timeout=45) as response:
-        body = json.loads(response.read().decode("utf-8"))
-    return body["choices"][0]["message"]["content"]
+    """Fallback OpenAI-compatible text generation via Groq with automatic model fallback."""
+    models = [model] + [m for m in GROQ_FALLBACK_MODELS if m != model]
+    last_error = None
+    for candidate_model in models:
+        payload = json.dumps({
+            "model": candidate_model,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.4,
+        }).encode("utf-8")
+        request = URLRequest(
+            "https://api.groq.com/openai/v1/chat/completions",
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "utube-studio-engine/1.0",
+            },
+        )
+        try:
+            with urlopen(request, timeout=45) as response:
+                body = json.loads(response.read().decode("utf-8"))
+            return body["choices"][0]["message"]["content"]
+        except Exception as error:
+            last_error = error
+            if _http_status(error) == 404:
+                continue
+            raise
+    raise last_error
 
 
 def grounded_generation_config():
