@@ -301,9 +301,10 @@ def check_required_environment(require_gemini=True):
     if require_gemini:
         has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
         has_groq = bool(os.environ.get("GROQ_API_KEY", "").strip())
+        has_deepseek = bool(os.environ.get("DEEPSEEK_API_KEY", "").strip())
         has_github_models = bool(os.environ.get("GITHUB_TOKEN", "").strip())
-        if not (has_gemini or has_groq or has_github_models):
-            msg = "Required environment variable is missing: GEMINI_API_KEY (or GROQ_API_KEY / GITHUB_TOKEN)"
+        if not (has_gemini or has_groq or has_deepseek or has_github_models):
+            msg = "Required environment variable is missing: GEMINI_API_KEY (or GROQ_API_KEY / DEEPSEEK_API_KEY / GITHUB_TOKEN)"
             print(f"PREFLIGHT FAIL: {msg}")
             failures.append(msg)
         else:
@@ -1277,6 +1278,30 @@ def generate_github_models_text(prompt, github_token, model="openai/gpt-4o-mini"
     return body["choices"][0]["message"]["content"]
 
 
+def generate_deepseek_text(prompt, api_key, model="deepseek-chat"):
+    """OpenAI-compatible fallback generation via DeepSeek API."""
+    body_dict = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.4,
+        "max_tokens": 4096,
+    }
+    if "json" in prompt.lower():
+        body_dict["response_format"] = {"type": "json_object"}
+    request = URLRequest(
+        "https://api.deepseek.com/chat/completions",
+        data=json.dumps(body_dict).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "utube-studio-engine/1.0",
+        },
+    )
+    with urlopen(request, timeout=45) as response:
+        body = json.loads(response.read().decode("utf-8"))
+    return body["choices"][0]["message"]["content"]
+
+
 def generate_groq_text(prompt, api_key, model=GROQ_MODEL):
     """Fallback OpenAI-compatible text generation via Groq with automatic model fallback."""
     models = [model] + [m for m in GROQ_FALLBACK_MODELS if m != model]
@@ -2191,6 +2216,7 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
         run_record["stage"] = "gemini_generation"
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
         github_token = os.environ.get("GITHUB_TOKEN", "").strip()
         ai = genai.Client(api_key=gemini_key) if gemini_key else None
         chosen_angle = None
@@ -2289,6 +2315,14 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                         )
                     except Exception as gh_error:
                         print(f"FALLBACK: GitHub Models failed ({type(gh_error).__name__}); trying next provider.")
+                if not raw_text and deepseek_key:
+                    try:
+                        raw_text = retry_call(
+                            lambda: generate_deepseek_text(enriched_prompt, deepseek_key),
+                            "DeepSeek fallback script generation",
+                        )
+                    except Exception as ds_error:
+                        print(f"FALLBACK: DeepSeek failed ({type(ds_error).__name__}); trying Groq.")
                 if not raw_text and groq_key:
                     try:
                         raw_text = retry_call(
@@ -2528,13 +2562,29 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
         run_record,
     )
     run_record["stage"] = "vision_critic"
-    if ai is not None:
-        run_vision_critic_gate(ai, final_mp4, final_duration, work_dir)
-    elif staged_data is not None and os.environ.get("GEMINI_API_KEY", "").strip():
-        run_vision_critic_gate(
-            genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip()),
-            final_mp4, final_duration, work_dir,
-        )
+    critic_client = ai or (genai.Client(api_key=os.environ["GEMINI_API_KEY"].strip()) if os.environ.get("GEMINI_API_KEY", "").strip() else None)
+    if critic_client is not None:
+        try:
+            run_vision_critic_gate(critic_client, final_mp4, final_duration, work_dir)
+        except RuntimeError as vision_err:
+            if "Vision Critic rejected" not in str(vision_err):
+                raise
+            print(f"AUTO-HEAL: {vision_err}; re-rendering cleanly without B-roll.")
+            with open(html_path, "w") as file:
+                file.write(
+                    build_motion_html(
+                        data, chapters_timed, spec["theme"], "step_blueprint", spec["label"],
+                        whisper_words, ["step_blueprint"] * len(chapters_timed), style["name"],
+                        None, chapter_brolls=None,
+                    )
+                )
+            render_1080p_video(html_path, voice_wav, bgm_local, final_mp4, audio_duration, None)
+            final_duration = run_quality_gates(
+                data, chapters_timed, html_path, voice_wav, final_mp4, args.test_mode,
+                folder_lock_verified, audio_duration, thumbnail_local, publish_iso,
+                run_record,
+            )
+            run_vision_critic_gate(critic_client, final_mp4, final_duration, work_dir)
     run_record["qa_score"] = 100
     run_record["duration"] = round(final_duration, 2)
     run_record["layout_sequence"] = chapter_layouts
