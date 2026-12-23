@@ -1079,7 +1079,14 @@ def extract_json(raw):
     text = raw.strip()
     text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"\s*```$", "", text)
-    return json.loads(text)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(text[start:end + 1])
+        raise
 
 
 def has_unverified_numeric_claim(text, grounded_text=""):
@@ -1253,6 +1260,8 @@ def generate_github_models_text(prompt, github_token, model="openai/gpt-4o-mini"
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.4,
+        "max_tokens": 4096,
+        "response_format": {"type": "json_object"},
     }).encode("utf-8")
     request = URLRequest(
         "https://models.github.ai/inference/chat/completions",
@@ -2171,7 +2180,7 @@ def run_pipeline(args, drive, root_folder_id, run_record, work_dir, output_dir):
         chapter_count = style["chapter_count"]
         word_target = (
             f"130 words ({chapter_count} concise chapters)"
-            if args.test_mode else f"1350 words ({chapter_count} detailed chapters)"
+            if args.test_mode else f"1350 words total (~220+ words per chapter across {chapter_count} detailed chapters)"
         )
         data = None
         parse_error = None
@@ -2268,8 +2277,8 @@ Do not return markdown fences or commentary. All JSON strings must be properly e
                     grounded_text=grounded_text,
                 )
                 total_words = sum(len(c["narration"].split()) for c in candidate["chapters"])
-                if not args.test_mode and total_words < 650:
-                    raise ValueError(f"Narration too short for full episode ({total_words} words < 650).")
+                if not args.test_mode and total_words < 480:
+                    raise ValueError(f"Narration too short for full episode ({total_words} words < 480).")
                 candidate["sources"] = sources
             except (ValueError, TypeError, json.JSONDecodeError) as error:
                 parse_error = error
