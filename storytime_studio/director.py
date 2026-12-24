@@ -1,15 +1,15 @@
-"""Not Your Type style 2D pose-to-pose storytime animator (Preview-Only, zero YouTube upload).
+"""Not Your Type x RG Bucket List 2D storytime animator (Preview-Only, zero YouTube upload).
 
-Drives mouth shapes via Rhubarb Lip Sync (Hindi/Hinglish/English phonetic mode)
-with a pure-Python RMS audio envelope fallback, and renders snappy 24fps comedy
-frames (Hold swaps, squash-and-stretch pops, punchline whip-zooms, camera shakes,
-and pop-in captions) into a local/Drive preview MP4.
+Supports:
+- Custom cast ('oj', 'akash', 'anil', 'dogesh') + side-character cutaway
+- 2D anime/cartoon stylization of real photos (e.g., GVP campus / Riverfront)
+- Rhubarb Lip Sync (Hindi/Hinglish/English phonetic mode) with RMS fallback
+- 1-frame Hold swaps, 3-frame squash/stretch, punchline zooms, and 2-frame B&W impact flashes
 """
 
 import argparse
 import audioop
 import json
-import math
 import os
 import random
 import shutil
@@ -17,13 +17,28 @@ import subprocess
 import tempfile
 import wave
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from storytime_studio.character_kit import ensure_starter_character_pack
 
 FPS = 24
 WIDTH = 1920
 HEIGHT = 1080
+
+
+def stylize_bg_2d_cartoon(bg_image_path, width=WIDTH, height=HEIGHT):
+    """Convert a real photo (GVP, Riverfront, etc.) into a clean 2D anime-style backdrop."""
+    img = Image.open(bg_image_path).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+    # Smooth photographic noise while boosting color vibrancy
+    smooth = img.filter(ImageFilter.MedianFilter(size=5))
+    vibrant = ImageEnhance.Color(smooth).enhance(1.35)
+    # Posterize into clean cel-shaded flat color bands
+    cel = ImageOps.posterize(vibrant, 4)
+    # Subtle dark ink edge outlines
+    edges = img.convert("L").filter(ImageFilter.FIND_EDGES)
+    edges = ImageOps.invert(edges).point(lambda p: 255 if p > 205 else 90).convert("RGB")
+    blended = ImageChops.multiply(cel, edges)
+    return blended.convert("RGBA")
 
 
 def extract_rhubarb_cues(wav_path):
@@ -78,7 +93,7 @@ def analyze_audio_envelope(wav_path, fps=FPS):
 
 
 def build_timeline(wav_path, cues=None, words=None):
-    """Create a 24fps frame-by-frame pose, mouth, zoom, and shake timeline."""
+    """Create a 24fps frame-by-frame pose, mouth, zoom, shake, and impact-flash timeline."""
     duration, norm, fallback_mouths = analyze_audio_envelope(wav_path, FPS)
     total_frames = max(1, int(duration * FPS))
     rhubarb_cues = extract_rhubarb_cues(wav_path)
@@ -106,8 +121,8 @@ def build_timeline(wav_path, cues=None, words=None):
             current_pose_idx += 1
             last_snap_frame = f
 
-        # 3-frame squash/pop right after a pose snap, plus punchline zoom
         since_snap = f - last_snap_frame
+        is_impact = 0 <= since_snap <= 1 and energy > 0.85
         if 0 <= since_snap <= 2:
             zoom = 1.16 - since_snap * 0.03
         elif energy > 0.78:
@@ -121,6 +136,7 @@ def build_timeline(wav_path, cues=None, words=None):
         body = poses[current_pose_idx % len(poses)]
         hand = hands[current_pose_idx % len(hands)]
         eyes = "shocked" if energy > 0.82 else eyes_cycle[current_pose_idx % len(eyes_cycle)]
+        show_side = (current_pose_idx % 4 == 2)
         if cues:
             for cue in cues:
                 if cue.get("start", 0) <= t <= cue.get("end", 0):
@@ -143,14 +159,36 @@ def build_timeline(wav_path, cues=None, words=None):
             "zoom": zoom,
             "shake_x": shake_x,
             "shake_y": shake_y,
+            "is_impact": is_impact,
+            "show_side": show_side,
             "caption": caption,
         })
     return duration, timeline
 
 
-def render_storytime_preview(audio_path, assets_dir, out_mp4, bg_image=None, cues=None, words=None):
+def _load_char_cache(assets_root):
+    return {
+        folder: {
+            p.stem: Image.open(p).convert("RGBA")
+            for p in (assets_root / folder).glob("*.png")
+        }
+        for folder in ("bodies", "eyes", "mouths", "hands")
+    }
+
+
+def render_storytime_preview(
+    audio_path, assets_dir, out_mp4, bg_image=None, cues=None, words=None,
+    character_id="oj", side_character_id=None, side_assets_dir=None, stylize_bg=True,
+):
     """Render a 1080p 24fps Not-Your-Type-style preview MP4 (zero YouTube upload)."""
-    assets_root, _ = ensure_starter_character_pack(assets_dir)
+    assets_root, _ = ensure_starter_character_pack(assets_dir, character_id=character_id)
+    cache = _load_char_cache(assets_root)
+    side_cache = None
+    if side_character_id:
+        s_dir = side_assets_dir or os.path.join(os.path.dirname(str(assets_dir)), side_character_id)
+        s_root, _ = ensure_starter_character_pack(s_dir, character_id=side_character_id)
+        side_cache = _load_char_cache(s_root)
+
     work_dir = tempfile.mkdtemp(prefix="storytime-")
     try:
         wav_path = os.path.join(work_dir, "voice_48k.wav")
@@ -160,17 +198,12 @@ def render_storytime_preview(audio_path, assets_dir, out_mp4, bg_image=None, cue
         )
         duration, timeline = build_timeline(wav_path, cues=cues, words=words)
 
-        # Load character PNG layers into memory for fast compositing
-        cache = {}
-        for folder in ("bodies", "eyes", "mouths", "hands"):
-            cache[folder] = {
-                p.stem: Image.open(p).convert("RGBA")
-                for p in (assets_root / folder).glob("*.png")
-            }
-
         bg = Image.new("RGBA", (WIDTH, HEIGHT), (242, 238, 226, 255))
         if bg_image and Path(bg_image).is_file():
-            bg = Image.open(bg_image).convert("RGBA").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+            if stylize_bg:
+                bg = stylize_bg_2d_cartoon(bg_image, WIDTH, HEIGHT)
+            else:
+                bg = Image.open(bg_image).convert("RGBA").resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
         else:
             bd = ImageDraw.Draw(bg)
             bd.rectangle([0, 820, WIDTH, HEIGHT], fill=(212, 198, 175, 255))
@@ -182,6 +215,7 @@ def render_storytime_preview(audio_path, assets_dir, out_mp4, bg_image=None, cue
 
         for idx, state in enumerate(timeline):
             frame = bg.copy()
+            active_cache = side_cache if (side_cache and state["show_side"]) else cache
             char = Image.new("RGBA", (800, 900), (0, 0, 0, 0))
             for folder, key in (
                 ("bodies", state["body"]),
@@ -189,7 +223,7 @@ def render_storytime_preview(audio_path, assets_dir, out_mp4, bg_image=None, cue
                 ("mouths", state["mouth"]),
                 ("hands", state["hand"]),
             ):
-                layer = cache[folder].get(key) or next(iter(cache[folder].values()))
+                layer = active_cache[folder].get(key) or next(iter(active_cache[folder].values()))
                 char.alpha_composite(layer)
 
             if state["zoom"] != 1.0:
@@ -198,6 +232,9 @@ def render_storytime_preview(audio_path, assets_dir, out_mp4, bg_image=None, cue
             cx = (WIDTH - char.width) // 2 + state["shake_x"]
             cy = HEIGHT - char.height + 20 + state["shake_y"]
             frame.alpha_composite(char, (max(-200, cx), max(-200, cy)))
+
+            if state["is_impact"]:
+                frame = ImageOps.invert(frame.convert("RGB")).convert("L").convert("RGBA")
 
             if state["caption"]:
                 cd = ImageDraw.Draw(frame)
@@ -226,11 +263,16 @@ def render_storytime_preview(audio_path, assets_dir, out_mp4, bg_image=None, cue
 def main():
     parser = argparse.ArgumentParser(description="Render a Not-Your-Type-style 2D storytime preview MP4 (no upload).")
     parser.add_argument("--audio", required=True, help="Path to your voice recording (.wav or .mp3)")
-    parser.add_argument("--assets", default="storytime_studio/assets/my_character", help="Character PNG folder")
-    parser.add_argument("--bg", default=None, help="Optional background image")
+    parser.add_argument("--assets", default="storytime_studio/assets/oj", help="Character PNG folder")
+    parser.add_argument("--character", default="oj", choices=("oj", "akash", "anil", "dogesh"))
+    parser.add_argument("--side-character", default=None, choices=("oj", "akash", "anil", "dogesh"))
+    parser.add_argument("--bg", default=None, help="Optional background image (GVP, Riverfront, etc.)")
     parser.add_argument("--out", default="output/preview_final.mp4", help="Output MP4 path")
     args = parser.parse_args()
-    out_path, dur = render_storytime_preview(args.audio, args.assets, args.out, bg_image=args.bg)
+    out_path, dur = render_storytime_preview(
+        args.audio, args.assets, args.out,
+        bg_image=args.bg, character_id=args.character, side_character_id=args.side_character,
+    )
     print(f"PREVIEW READY ({dur:.2f}s): {out_path}")
 
 
