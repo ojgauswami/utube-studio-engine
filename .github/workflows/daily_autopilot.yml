@@ -1,15 +1,6 @@
 name: Dual-Channel Daily YouTube Autopilot
 
 on:
-  schedule:
-    # Stage 1: Midnight deep research & storyboard staging (12:30 AM IST)
-    - cron: "0 19 * * *"
-    # Stage 2: Early-morning edit, render & private upload (4:30 AM IST & 5:30 AM IST)
-    - cron: "0 23 * * *"
-    - cron: "0 0 * * *"
-    # Stage 3: Morning auto-recovery passes (8:00 AM IST & 10:00 AM IST; skipped if Stage 2 succeeded)
-    - cron: "30 2 * * *"
-    - cron: "30 4 * * *"
   workflow_dispatch:
     inputs:
       channel:
